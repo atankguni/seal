@@ -18,16 +18,18 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 
 ## Using Seal
 
-1. Choose **Encrypt** or **Decrypt**.
-2. Click **Browse…** to pick a file. Seal suggests where to save the result (`report.pdf` ↔ `report.pdf.seal`); click **Change…** to pick another location.
-3. Enter the password (at least 10 characters when encrypting, typed twice).
-4. Click the button.
+1. Click **Browse…** to pick a file. Seal switches to **Decrypt** automatically for Seal files and to **Encrypt** for anything else, and suggests where to save the result (`report.pdf` ↔ `report.pdf.seal`). Click **Change…** to pick another location.
+2. Enter the password (at least 10 characters when encrypting, typed twice). A strength rating appears as you type; **Show** reveals what you typed.
+3. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
+4. When it's done, **Show in Finder** (or Explorer) takes you to the result.
+
+You can also start Seal with a file already selected: `.venv/bin/python main.py path/to/file`.
 
 Good to know:
 - **The original file is not deleted** after encrypting. Delete it yourself if you need to; secure deletion is unreliable on SSDs.
 - **There is no password recovery.** If you forget the password, the file cannot be decrypted.
 - Decrypted files are created readable only by your user account (permissions `600` on macOS/Linux).
-- If an operation fails or is cancelled, any existing file at the output path is left unchanged.
+- If an operation fails or is cancelled, any existing file at the output path is left unchanged and no partial file is left behind. Closing the window during an operation cancels it first.
 
 ## File format (version 1)
 
@@ -40,7 +42,7 @@ A 36-byte header (`SEAL` magic, version, scrypt parameters, 16-byte salt, 7-byte
 .venv/bin/python -m pytest
 ```
 
-`seal/crypto.py` contains the file format and has no UI dependencies; `seal/app.py` is the CustomTkinter interface.
+`seal/crypto.py` contains the file format, `seal/logic.py` and `seal/strength.py` hold UI decisions that can be tested without a window, and `seal/app.py` is the CustomTkinter interface.
 
 ### Building a standalone app
 

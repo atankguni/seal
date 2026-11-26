@@ -26,6 +26,7 @@ import os
 import secrets
 import struct
 import tempfile
+import threading
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -112,7 +113,12 @@ class WeakPasswordError(SealError):
     pass
 
 
+class CancelledError(SealError):
+    """The user cancelled; no output file was written."""
+
+
 AUTH_FAILED_MESSAGE = "Wrong password, or the file is damaged or has been modified."
+CANCELLED_MESSAGE = "Cancelled. No file was written."
 
 
 # --------------------------------------------------------------------------- #
@@ -290,6 +296,13 @@ def _report(progress: ProgressCallback | None, done: int, total: int) -> None:
         progress(done, total)
 
 
+def _check_cancel(cancel: threading.Event | None) -> None:
+    # Raised inside _atomic_writer, this deletes the temp file, so a cancelled
+    # decrypt never leaves partial (unverified) plaintext on disk.
+    if cancel is not None and cancel.is_set():
+        raise CancelledError(CANCELLED_MESSAGE)
+
+
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
@@ -300,8 +313,13 @@ def encrypt_file(
     out_path: Path,
     password: str,
     progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
 ) -> None:
-    """Encrypt in_path to out_path. Streams the file; memory use stays flat."""
+    """Encrypt in_path to out_path. Streams the file; memory use stays flat.
+
+    Setting `cancel` from another thread stops the operation at the next chunk
+    with CancelledError; out_path is then not created or changed.
+    """
     in_path, out_path = Path(in_path), Path(out_path)
     if len(unicodedata.normalize("NFC", password)) < MIN_PASSWORD_LENGTH:
         raise WeakPasswordError(
@@ -313,7 +331,9 @@ def encrypt_file(
     header_bytes = header.pack()
     try:
         total = in_path.stat().st_size
+        _check_cancel(cancel)
         aesgcm = AESGCM(_derive_key(password, header))
+        _check_cancel(cancel)
         _report(progress, 0, total)
 
         cs = header.chunk_size
@@ -323,6 +343,7 @@ def encrypt_file(
             fout.write(header_bytes)
             current = fin.read(cs)
             while True:
+                _check_cancel(cancel)
                 # Read one chunk ahead so we know whether `current` is the last.
                 # A short (or empty) chunk is always last; a full chunk is last
                 # only if EOF follows. An empty file yields one empty final chunk.
@@ -351,10 +372,12 @@ def decrypt_file(
     out_path: Path,
     password: str,
     progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
 ) -> None:
     """Decrypt in_path to out_path, verifying every chunk.
 
-    On any failure the output path is not created or changed.
+    On any failure, including cancellation via `cancel`, the output path is not
+    created or changed.
     """
     in_path, out_path = Path(in_path), Path(out_path)
     if not password:
@@ -371,7 +394,9 @@ def decrypt_file(
             if body_total < TAG_SIZE:
                 raise AuthenticationError(AUTH_FAILED_MESSAGE)
 
+            _check_cancel(cancel)
             aesgcm = AESGCM(_derive_key(password, header))
+            _check_cancel(cancel)
             _report(progress, 0, body_total)
 
             block = header.chunk_size + TAG_SIZE
@@ -380,6 +405,7 @@ def decrypt_file(
             with _atomic_writer(out_path) as fout:
                 current = fin.read(block)
                 while True:
+                    _check_cancel(cancel)
                     if len(current) < block:
                         following, last = b"", True
                     else:

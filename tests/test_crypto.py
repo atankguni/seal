@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import struct
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from seal.crypto import (
     HEADER_SIZE,
     TAG_SIZE,
     AuthenticationError,
+    CancelledError,
     InvalidHeaderError,
     NotASealFileError,
     SealError,
@@ -209,3 +211,48 @@ def test_progress_reports_start_and_end(tmp_path: Path) -> None:
     encrypt_file(src, tmp_path / "a.seal", PASSWORD, progress=lambda d, t: calls.append((d, t)))
     assert calls[0] == (0, CHUNK_SIZE * 2 + 1)
     assert calls[-1] == (CHUNK_SIZE * 2 + 1, CHUNK_SIZE * 2 + 1)
+
+
+# --------------------------------------------------------------- cancellation --
+
+
+def _cancel_after_first_chunk() -> tuple[threading.Event, crypto.ProgressCallback]:
+    event = threading.Event()
+
+    def progress(done: int, total: int) -> None:
+        if done > 0:
+            event.set()
+
+    return event, progress
+
+
+def test_cancel_mid_encrypt_leaves_nothing(tmp_path: Path) -> None:
+    src = tmp_path / "a.bin"
+    src.write_bytes(b"e" * (CHUNK_SIZE * 4))
+    out = tmp_path / "a.seal"
+    event, progress = _cancel_after_first_chunk()
+    with pytest.raises(CancelledError):
+        encrypt_file(src, out, PASSWORD, progress, event)
+    assert not out.exists()
+    assert not list(tmp_path.glob(".seal-*.tmp"))
+
+
+def test_cancel_mid_decrypt_leaves_nothing(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, b"d" * (CHUNK_SIZE * 4))
+    out = tmp_path / "out.bin"
+    out.write_bytes(b"precious")
+    event, progress = _cancel_after_first_chunk()
+    with pytest.raises(CancelledError):
+        decrypt_file(enc, out, PASSWORD, progress, event)
+    assert out.read_bytes() == b"precious"
+    assert not list(tmp_path.glob(".seal-*.tmp"))
+
+
+def test_cancel_before_start(tmp_path: Path) -> None:
+    src = tmp_path / "a.bin"
+    src.write_bytes(b"x")
+    event = threading.Event()
+    event.set()
+    with pytest.raises(CancelledError):
+        encrypt_file(src, tmp_path / "a.seal", PASSWORD, cancel=event)
+    assert not (tmp_path / "a.seal").exists()
