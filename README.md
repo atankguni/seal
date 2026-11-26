@@ -29,7 +29,7 @@ Two more modes work on `.seal` files:
 - **Verify** checks the password and that every part of the file is intact, without writing anything. Handy for backups.
 - **Change Password** re-encrypts the file in place with a new password, without ever writing the decrypted contents to disk. You can keep its keyfile, switch to a new one, or stop using one. The file is replaced only after it has been fully checked, so a wrong password or a damaged file changes nothing.
 
-When decrypting, the result gets its original name in the folder shown under **Save to**. If that name is taken, Seal adds a number (`report (1).pdf`) instead of overwriting.
+When decrypting, the result gets its original name in the folder shown under **Save to**. If that name is taken, Seal adds a number (`report (1).pdf`) instead of overwriting. Tick **Move the encrypted file to the Trash** to have Seal remove the `.seal` file once it has been decrypted successfully (careful if that `.seal` file was your only backup).
 
 You can also start Seal with a file or folder already selected: `seal path/to/item`.
 
@@ -54,6 +54,7 @@ seal encrypt Photos --hide-name             # a folder, saved as e.g. k7m2xq9fhd
 seal encrypt diary.txt --trash-original     # checks the result, then moves diary.txt to the Trash
 seal encrypt taxes.pdf --keyfile key.jpg    # needs both the password and key.jpg to decrypt
 seal decrypt k7m2xq9fhd.seal                # restores Photos/ next to it
+seal decrypt diary.txt.seal --trash-encrypted   # then moves diary.txt.seal to the Trash
 seal decrypt backup.seal -o ~/restore/backup.tar --force
 echo "$PASSWORD" | seal encrypt data.csv --password-stdin --quiet
 
@@ -63,7 +64,7 @@ seal rekey taxes.pdf.seal -k key.jpg --remove-keyfile
 seal info backup.seal                       # format and settings; no password needed
 ```
 
-The password is never accepted as an argument (other users could see it in the process list). Decrypting refuses to replace an existing file without `--force`, and never merges into an existing folder. Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or keyfile, or damaged file, `4` encrypted but the original was kept (`--trash-original`), `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
+The password is never accepted as an argument (other users could see it in the process list). Decrypting refuses to replace an existing file without `--force`, and never merges into an existing folder. Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or keyfile, or damaged file, `4` done, but the input wasn't moved to the Trash (`--trash-original` / `--trash-encrypted`), `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
 
 ## File format
 

@@ -252,8 +252,15 @@ def test_trash_messages(tmp_path: Path, plain_file: Path) -> None:
     assert describe_result(Mode.ENCRYPT, result, trashed=True).endswith(
         "The original file was moved to the Trash."
     ) or describe_result(Mode.ENCRYPT, result, trashed=True).endswith("Recycle Bin.")
-    assert describe_kept(result, "it changed") == (
+    assert describe_kept(Mode.ENCRYPT, result, "it changed") == (
         "Encrypted to doc.txt.seal, but the original file was kept: it changed."
+    )
+    restored = crypto.Result(tmp_path / "Photos", crypto.Kind.FOLDER)
+    assert describe_kept(Mode.DECRYPT, restored, "no Trash") == (
+        "Decrypted folder to Photos, but the encrypted file was kept: no Trash."
+    )
+    assert describe_result(Mode.DECRYPT, restored, trashed=True).startswith(
+        "Decrypted folder Photos. The encrypted file was moved to the "
     )
     text = trash_confirmation(plain_file)
     assert '"doc.txt"' in text and "remember the password" in text

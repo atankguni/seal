@@ -29,7 +29,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2  # argparse's own convention for bad arguments
 EXIT_AUTH_FAILED = 3  # wrong password, or the file was damaged or modified
-EXIT_ORIGINAL_KEPT = 4  # encrypted fine, but --trash-original didn't move the original
+EXIT_NOT_MOVED = 4  # worked, but --trash-original / --trash-encrypted didn't move the input
 EXIT_INTERRUPTED = 130  # Ctrl-C, as shells report it
 
 COMMANDS = ("encrypt", "decrypt", "verify", "rekey", "info")
@@ -39,8 +39,8 @@ class CliError(Exception):
     """A user-facing error that ends the command with EXIT_ERROR."""
 
 
-class OriginalKeptError(Exception):
-    """Encryption succeeded but the original wasn't moved (EXIT_ORIGINAL_KEPT)."""
+class NotMovedError(Exception):
+    """The operation succeeded but its input wasn't moved to the Trash (EXIT_NOT_MOVED)."""
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -50,7 +50,7 @@ def _build_parser() -> argparse.ArgumentParser:
         epilog="Run `seal` with no command to open the app. "
         f"Exit codes: {EXIT_OK} ok, {EXIT_ERROR} error, {EXIT_USAGE} bad arguments, "
         f"{EXIT_AUTH_FAILED} wrong password or damaged file, "
-        f"{EXIT_ORIGINAL_KEPT} encrypted but the original was kept (--trash-original).",
+        f"{EXIT_NOT_MOVED} done, but the input was kept (--trash-original/--trash-encrypted).",
     )
     parser.add_argument("--version", action="version", version=f"seal {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -88,6 +88,11 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="where to write the result (default: the original name, next to PATH); "
         "for a folder, the folder to create",
+    )
+    dec.add_argument(
+        "--trash-encrypted",
+        action="store_true",
+        help=f"after decrypting, move PATH (the .seal file) to the {trash_name()}",
     )
 
     ver = sub.add_parser(
@@ -263,8 +268,8 @@ def _encrypt(args: argparse.Namespace) -> None:
             keyfile=args.keyfile,
             progress=_progress_printer("Checking", args),
         )
-    except trash.OriginalKept as exc:
-        raise OriginalKeptError(
+    except trash.NotMoved as exc:
+        raise NotMovedError(
             f"Encrypted to {result.path}, but the original {what} was kept: {exc}."
         ) from None
     _say(
@@ -292,6 +297,7 @@ def _decrypt(args: argparse.Namespace) -> None:
                 raise CliError(f"{target} already exists. Use --force to replace it.")
         return target
 
+    before = trash.snapshot(in_path) if args.trash_encrypted else None
     result = crypto.decrypt_file(
         in_path,
         choose,
@@ -300,7 +306,19 @@ def _decrypt(args: argparse.Namespace) -> None:
         progress=_progress_printer("Decrypting", args),
     )
     what = "folder " if result.kind is crypto.Kind.FOLDER else ""
-    _say(f"Decrypted {what}to {result.path}.", args)
+    if before is None:
+        _say(f"Decrypted {what}to {result.path}.", args)
+        return
+    try:
+        trash.trash_encrypted(in_path, before, result.path)
+    except trash.NotMoved as exc:
+        raise NotMovedError(
+            f"Decrypted {what}to {result.path}, but the encrypted file was kept: {exc}."
+        ) from None
+    _say(
+        f"Decrypted {what}to {result.path}. The encrypted file was moved to the {trash_name()}.",
+        args,
+    )
 
 
 def _check_sealed_input(args: argparse.Namespace) -> crypto.FileInfo:
@@ -392,9 +410,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except crypto.AuthenticationError as exc:
         print(f"seal: {exc}", file=sys.stderr)
         return EXIT_AUTH_FAILED
-    except OriginalKeptError as exc:
+    except NotMovedError as exc:
         print(f"seal: {exc}", file=sys.stderr)
-        return EXIT_ORIGINAL_KEPT
+        return EXIT_NOT_MOVED
     except (crypto.SealError, CliError) as exc:
         print(f"seal: {exc}", file=sys.stderr)
         return EXIT_ERROR

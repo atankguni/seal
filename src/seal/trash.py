@@ -1,6 +1,9 @@
-"""Moving the original to the Trash after encrypting, only when it is safe.
+"""Moving the input to the Trash after an operation, only when it is safe.
 
-The sequence, shared by the app and the command line:
+After encrypting, the original (plaintext) can go; after decrypting, the
+.seal file can go. The sequences below are shared by the app and the CLI.
+
+After encrypting:
 
 1. snapshot(original) before encrypting,
 2. encrypt,
@@ -9,7 +12,16 @@ The sequence, shared by the app and the command line:
    that it holds the original's name and kind, check that the original wasn't
    changed while it was being encrypted, and only then move it to the Trash.
 
-If any step fails, the original stays where it is. Moving to the Trash is not
+After decrypting:
+
+1. snapshot(encrypted) before decrypting,
+2. decrypt (it only finishes once every chunk has been authenticated and the
+   result is in place, so no second check is needed),
+3. trash_encrypted(): check the result exists and the .seal file wasn't
+   changed meanwhile, then move it to the Trash. Only encrypted data ends up
+   in the Trash.
+
+If any step fails, the input stays where it is. Moving to the Trash is not
 secure deletion: see platform.move_to_trash.
 """
 
@@ -24,8 +36,8 @@ from seal import crypto
 from seal.platform import TrashError, move_to_trash
 
 
-class OriginalKept(Exception):
-    """The original was not moved; str(exc) says why (user-facing)."""
+class NotMoved(Exception):
+    """The input was not moved to the Trash; str(exc) says why (user-facing)."""
 
 
 @dataclass(frozen=True)
@@ -62,7 +74,7 @@ def trash_original(
 ) -> None:
     """Verify `encrypted`, then move `original` to the Trash.
 
-    Raises OriginalKept (original untouched) if anything is off. A wrong
+    Raises NotMoved (original untouched) if anything is off. A wrong
     password can't happen here (it was just used to encrypt), so any
     verification failure means the new file is damaged.
     """
@@ -71,22 +83,39 @@ def trash_original(
             encrypted, password, keyfile=keyfile, progress=progress, cancel=cancel
         )
     except crypto.CancelledError:
-        raise OriginalKept("checking the encrypted file was cancelled") from None
+        raise NotMoved("checking the encrypted file was cancelled") from None
     except crypto.SealError as exc:
-        raise OriginalKept(f"the encrypted file didn't pass the check ({exc})") from None
+        raise NotMoved(f"the encrypted file didn't pass the check ({exc})") from None
 
     expected = crypto.Kind.FOLDER if original.is_dir() else crypto.Kind.FILE
     if meta.kind is not expected or meta.name != original.name:
-        raise OriginalKept("the encrypted file doesn't match it")
+        raise NotMoved("the encrypted file doesn't match it")
     try:
         changed = snapshot(original) != before
     except OSError:
         changed = True
     if changed:
-        raise OriginalKept(
+        raise NotMoved(
             "it changed while it was being encrypted, so the encrypted copy may be out of date"
         )
     try:
         move_to_trash(original)
     except TrashError as exc:
-        raise OriginalKept(str(exc)) from None
+        raise NotMoved(str(exc)) from None
+
+
+def trash_encrypted(encrypted: Path, before: Snapshot, decrypted: Path) -> None:
+    """After a successful decrypt to `decrypted`, move the .seal file to the
+    Trash. Raises NotMoved (file untouched) if anything is off."""
+    if not decrypted.exists():
+        raise NotMoved("the decrypted result couldn't be found")
+    try:
+        changed = snapshot(encrypted) != before
+    except OSError:
+        changed = True
+    if changed:
+        raise NotMoved("it changed while it was being decrypted")
+    try:
+        move_to_trash(encrypted)
+    except TrashError as exc:
+        raise NotMoved(str(exc)) from None

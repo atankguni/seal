@@ -359,6 +359,49 @@ def test_trash_original_kept_exit_code(
 
     monkeypatch.setattr(trash, "move_to_trash", fail)
     args = ["encrypt", str(doc), "--trash-original", "--password-stdin"]
-    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ORIGINAL_KEPT
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_NOT_MOVED
     assert "but the original file was kept" in capsys.readouterr().err
     assert doc.exists() and crypto.is_seal_file(doc.with_name("doc.txt.seal"))
+
+
+def test_trash_encrypted(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seal import trash
+
+    enc = _encrypted(monkeypatch, doc)
+    moved: list[Path] = []
+    monkeypatch.setattr(trash, "move_to_trash", moved.append)
+    out = tmp_path / "back.txt"
+    args = ["decrypt", str(enc), "-o", str(out), "--trash-encrypted", "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_OK
+    assert moved == [enc] and out.read_bytes() == doc.read_bytes()
+    assert "The encrypted file was moved to the" in capsys.readouterr().err
+
+
+def test_trash_encrypted_not_on_failure(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    from seal import trash
+
+    enc = _encrypted(monkeypatch, doc)
+    moved: list[Path] = []
+    monkeypatch.setattr(trash, "move_to_trash", moved.append)
+    args = ["decrypt", str(enc), "-o", str(doc.with_name("x")), "--trash-encrypted"]
+    assert run(monkeypatch, [*args, "--password-stdin"], "wrong!") == cli.EXIT_AUTH_FAILED
+    assert moved == []
+
+
+def test_trash_encrypted_kept_exit_code(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seal import platform, trash
+
+    enc = _encrypted(monkeypatch, doc)
+
+    def fail(path: Path) -> None:
+        raise platform.TrashError("it couldn't be moved to the Trash (test)")
+
+    monkeypatch.setattr(trash, "move_to_trash", fail)
+    args = ["decrypt", str(enc), "-o", str(doc.with_name("y")), "--trash-encrypted"]
+    assert run(monkeypatch, [*args, "--password-stdin"], PASSWORD) == cli.EXIT_NOT_MOVED
+    assert "but the encrypted file was kept" in capsys.readouterr().err
+    assert enc.exists()

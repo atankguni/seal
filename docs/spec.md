@@ -119,13 +119,14 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
     5. `platform.move_to_trash()`: `NSFileManager.trashItemAtURL` on macOS (via ctypes, no PyObjC; supports Finder's "Put Back"), `send2trash` on Windows/Linux.
     *   The GUI asks for confirmation each time (reminding the user to remember the password, and that the Trash is not secure deletion). The checkbox is off by default, never saved in preferences, and resets after each success and when another input is chosen.
     *   If the original is kept, encryption still counts as done: the GUI shows "Encrypted to X, but the original was kept: <reason>." in normal color; the CLI exits with `4`.
-    *   Never offered for decryption: a `.seal` file is never removed by Seal.
+    *   For decryption, see §5.2 step 5 (moving the `.seal` file instead).
 
 ### 5.2. Decryption flow
 1. User selects a `.seal` file. Seal checks the header (magic bytes, not the extension) and says if it is not a Seal file or needs a keyfile.
 2. The output is a **folder** (default: the `.seal` file's folder). The name comes from inside the file once the password is verified. In the GUI it is numbered instead of overwriting (`report (1).pdf`, `Photos (1)`); the CLI refuses to replace a file without `--force` and never merges into an existing folder.
 3. v1 files (no metadata): name = file name without `.seal`, or `<name>.decrypted` if it doesn't end in `.seal`.
 4. Seal decrypts into a temp file or folder; only after full authentication is it moved to the final path.
+5. **Move the encrypted file to the Trash** (opt-in: Decrypt-mode checkbox, `--trash-encrypted`): `trash.snapshot()` the `.seal` file before decrypting; after a successful decrypt (which already authenticated everything, so no second check), `trash.trash_encrypted()` checks the result exists and the `.seal` file is unchanged, then moves it to the Trash. Only encrypted data ends up in the Trash, so there is no confirmation dialog; the checkbox is off by default, never saved, and resets after each success and when another input is chosen. If it can't be moved, decryption still counts as done ("…but the encrypted file was kept: <reason>."; CLI exit code `4`). Never happens after a failed or cancelled decrypt.
 
 ### 5.3. Output path rules
 *   Encrypt: the output must not be the input, must not be a folder, its folder must exist, and it must not be inside the folder being encrypted. If it already exists, ask with `messagebox.askyesno` **on the main thread before starting the worker** (unless the user just chose it in the native "Save as" dialog, which asks itself).
@@ -136,7 +137,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 ### 5.3a. Other operations (command line)
 *   `seal verify FILE`: checks the password and authenticates every chunk without writing anything. Exit 0 if intact, 3 otherwise.
 *   `seal rekey FILE [-o OUT] [-k OLD] [--new-keyfile K | --remove-keyfile]`: new password (asked twice, or the second line of `--password-stdin`). Replaces FILE in place unless `-o` is given. Keeps the existing keyfile unless told otherwise.
-*   `seal encrypt PATH --trash-original`: see §5.1 step 7. Exit code `4` if encryption worked but the original was kept.
+*   `seal encrypt PATH --trash-original`: see §5.1 step 7. `seal decrypt FILE --trash-encrypted`: see §5.2 step 5. Exit code `4` if the operation worked but its input was kept.
 *   `seal info FILE`: format version, KDF and settings, whether a keyfile is needed, whether the name is stored. No password.
 
 ### 5.4. Atomic write procedure
@@ -163,6 +164,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
     *   "Keyfile": read-only entry + "Choose…" and "Clear". In Encrypt mode a hint explains it is optional and must be kept.
     *   "Hide the file name (save under a random name)" checkbox, Encrypt mode only; toggling it re-suggests the output.
     *   "Move the original to the Trash after encrypting" checkbox ("Recycle Bin" on Windows), Encrypt mode only; see §5.1 step 7.
+    *   "Move the encrypted file to the Trash after decrypting" checkbox, Decrypt mode only (same row); see §5.2 step 5.
 6.  **Password section:**
     *   "Password" `CTkEntry` (`show="•"`) with a "Show"/"Hide" button that toggles masking of both password fields (reset to hidden after each success).
     *   "Confirm password" `CTkEntry` (`show="•"`), Encrypt mode only.

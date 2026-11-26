@@ -291,3 +291,33 @@ def test_every_mode_fits_the_minimum_window(app: Any) -> None:
         app.update_idletasks()
         assert app.winfo_reqwidth() <= app_module.MIN_SIZE[0], mode
         assert app.winfo_reqheight() <= app_module.MIN_SIZE[1], mode
+
+
+def test_decrypt_and_move_encrypted_file_to_trash(
+    app: Any, sealed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved: list[Path] = []
+    monkeypatch.setattr(trash, "move_to_trash", moved.append)
+    app._select_input(sealed)
+    assert visible(app.trash_encrypted_check) and not visible(app.trash_check)
+    assert not app.trash_encrypted_var.get()  # off by default
+    app.trash_encrypted_check.select()
+    type_into(app, app.password_entry, PASSWORD)
+    click(app)  # no confirmation dialog for this one (the fixture fails on dialogs)
+    assert moved == [sealed]
+    assert "The encrypted file was moved to the Trash." in status(app), status(app)
+    assert (tmp_path / "report (1).pdf").exists()
+    assert not app.trash_encrypted_var.get()
+
+
+def test_wrong_password_never_trashes(
+    app: Any, sealed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved: list[Path] = []
+    monkeypatch.setattr(trash, "move_to_trash", moved.append)
+    app._select_input(sealed)
+    app.trash_encrypted_check.select()
+    type_into(app, app.password_entry, "wrong password")
+    click(app)
+    assert "Wrong password" in status(app)
+    assert moved == []

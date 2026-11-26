@@ -219,6 +219,8 @@ def describe_result(mode: Mode, result: crypto.Result, trashed: bool = False) ->
         message = f"Encrypted to {result.path.name}. The original {what} {fate}."
     else:
         message = f"Decrypted {'folder' if folder else 'to'} {result.path.name}."
+        if trashed:
+            message += f" The encrypted file was moved to the {trash_name()}."
     if result.skipped:
         items = "item was" if result.skipped == 1 else "items were"
         message += f" {result.skipped} {items} skipped (links or special files)."
@@ -238,7 +240,10 @@ def trash_confirmation(in_path: Path) -> str:
     )
 
 
-def describe_kept(result: crypto.Result, reason: str) -> str:
-    """Encryption worked, but the original couldn't be moved to the Trash."""
+def describe_kept(mode: Mode, result: crypto.Result, reason: str) -> str:
+    """The operation worked, but its input couldn't be moved to the Trash."""
+    if mode is Mode.DECRYPT:
+        what = "folder " if result.kind is crypto.Kind.FOLDER else ""
+        return f"Decrypted {what}to {result.path.name}, but the encrypted file was kept: {reason}."
     what = "folder" if result.kind is crypto.Kind.FOLDER else "file"
     return f"Encrypted to {result.path.name}, but the original {what} was kept: {reason}."

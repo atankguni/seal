@@ -62,7 +62,7 @@ class Job:
     keyfile: Path | None
     new_password: str = ""  # Change Password
     new_keyfile: Path | None = None  # Change Password: keyfile afterwards (None: none)
-    trash_original: bool = False  # Encrypt
+    trash_input: bool = False  # the original (Encrypt) or the .seal file (Decrypt)
 
 
 class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -101,6 +101,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         # Deliberately not remembered: moving files away should never happen
         # because of a choice made in an earlier session.
         self.trash_var = tk.BooleanVar(value=False)
+        self.trash_encrypted_var = tk.BooleanVar(value=False)
         for var in (self.input_var, self.output_var):
             var.trace_add("write", lambda *_: self._update_action_state())
 
@@ -220,6 +221,13 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             variable=self.trash_var,
         )
         self.trash_check.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        # Same row: only one of the two is ever shown.
+        self.trash_encrypted_check = ctk.CTkCheckBox(
+            options,
+            text=f"Move the encrypted file to the {trash_name()} after decrypting",
+            variable=self.trash_encrypted_var,
+        )
+        self.trash_encrypted_check.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         # Change Password: what the file needs afterwards.
         self.keep_keyfile_check = ctk.CTkCheckBox(
@@ -344,6 +352,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.output_label.configure(text="Save as" if encrypting else "Save to")
         self._show(mode.has_output, self.output_label, self.output_entry, self.change_button)
         self._show(encrypting, self.keyfile_hint, self.hide_name_check, self.trash_check)
+        self._show(mode is Mode.DECRYPT, self.trash_encrypted_check)
         self._show(mode.sets_new_password, self.confirm_entry, self.strength_label, self.hint_label)
         self._show(rekey, self.new_password_entry)
         self.keyfile_label.configure(text="Current keyfile" if rekey else "Keyfile")
@@ -440,6 +449,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         """Select a file or folder and switch to the mode that fits it."""
         self.input_var.set(str(path))
         self.trash_var.set(False)  # a new input needs a new, explicit choice
+        self.trash_encrypted_var.set(False)
         self.keep_keyfile_var.set(True)
         self.input_needs_keyfile = needs_keyfile(path)
         detected = mode_for_file(path, self.mode)
@@ -540,6 +550,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.keyfile_clear_button,
             self.hide_name_check,
             self.trash_check,
+            self.trash_encrypted_check,
             self.keep_keyfile_check,
             self.password_entry,
             self.new_password_entry,
@@ -715,7 +726,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.keyfile,
             new_password=new_password,
             new_keyfile=new_keyfile if mode is Mode.REKEY else None,
-            trash_original=trash_original,
+            trash_input=trash_original or (mode is Mode.DECRYPT and self.trash_encrypted_var.get()),
         )
 
     def _on_action(self) -> None:
@@ -767,17 +778,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             if job.mode is Mode.ENCRYPT:
                 message, status_kind, result_path = self._encrypt(job, progress, cancel)
             elif job.mode is Mode.DECRYPT:
-                # out_path is a folder; the name comes from inside the file and
-                # is numbered rather than overwriting anything.
-                result = crypto.decrypt_file(
-                    job.in_path,
-                    lambda meta: decrypt_destination(job.out_path, meta),
-                    job.password,
-                    keyfile=job.keyfile,
-                    progress=progress,
-                    cancel=cancel,
-                )
-                message, result_path = describe_result(job.mode, result), result.path
+                message, status_kind, result_path = self._decrypt(job, progress, cancel)
             elif job.mode is Mode.VERIFY:
                 meta = crypto.verify_file(
                     job.in_path, job.password, keyfile=job.keyfile, progress=progress, cancel=cancel
@@ -806,12 +807,37 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             error, message = "unexpected", f"Unexpected error ({type(exc).__name__})."
         self._schedule(self._on_done, error, message, result_path, status_kind)
 
+    def _decrypt(
+        self, job: Job, progress: crypto.ProgressCallback, cancel: threading.Event
+    ) -> tuple[str, str, Path]:
+        """Decrypt, then (if asked) move the .seal file to the Trash.
+        Returns (message, status kind, result path). Worker thread."""
+        before = trash.snapshot(job.in_path) if job.trash_input else None
+        # out_path is a folder; the name comes from inside the file and is
+        # numbered rather than overwriting anything.
+        result = crypto.decrypt_file(
+            job.in_path,
+            lambda meta: decrypt_destination(job.out_path, meta),
+            job.password,
+            keyfile=job.keyfile,
+            progress=progress,
+            cancel=cancel,
+        )
+        if before is None:
+            return describe_result(job.mode, result), "success", result.path
+        try:
+            trash.trash_encrypted(job.in_path, before, result.path)
+        except trash.NotMoved as exc:
+            # The decryption itself worked; only the Trash step didn't.
+            return describe_kept(job.mode, result, str(exc)), "normal", result.path
+        return describe_result(job.mode, result, trashed=True), "success", result.path
+
     def _encrypt(
         self, job: Job, progress: crypto.ProgressCallback, cancel: threading.Event
     ) -> tuple[str, str, Path]:
         """Encrypt, then (if asked) check the result and trash the original.
         Returns (message, status kind, result path). Worker thread."""
-        before = trash.snapshot(job.in_path) if job.trash_original else None
+        before = trash.snapshot(job.in_path) if job.trash_input else None
         result = crypto.encrypt_file(
             job.in_path,
             job.out_path,
@@ -836,9 +862,9 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
                     cancel=cancel,
                 )
                 message = describe_result(job.mode, result, trashed=True)
-            except trash.OriginalKept as exc:
+            except trash.NotMoved as exc:
                 # The encryption itself worked; only the Trash step didn't.
-                message, status_kind = describe_kept(result, str(exc)), "normal"
+                message, status_kind = describe_kept(job.mode, result, str(exc)), "normal"
         if job.keyfile is not None:
             message += " Keep the keyfile safe: it's needed to decrypt."
         return message, status_kind, result.path
@@ -873,6 +899,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._update_action_state()
             self.dialog_confirmed_output = None
             self.trash_var.set(False)
+            self.trash_encrypted_var.set(False)
             if self.mode is Mode.REKEY and out_path is not None:
                 # The keyfile requirement may have changed.
                 self.input_needs_keyfile = needs_keyfile(out_path)

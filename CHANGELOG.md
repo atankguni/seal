@@ -25,6 +25,7 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - CLI: folders, `--hide-name`, `-k/--keyfile`; `decrypt` restores the original name next to the file.
 - `seal verify` (check the password and the whole file, writing nothing), `seal rekey` (change the password or keyfile without decrypting to disk; also upgrades version 1 files) and `seal info`.
 - Optional "Move the original to the Trash" after encrypting (app checkbox with confirmation; `--trash-original` with exit code 4 if the original was kept). The new file is verified first and the original must be unchanged; otherwise it is kept.
+- Optional "Move the encrypted file to the Trash" after decrypting (app checkbox; `--trash-encrypted`, exit code 4 if kept).
 - "Verify" and "Change Password" modes in the app (keep, replace or remove the keyfile when changing the password).
 - The app remembers "Hide the file name", the last folder used and the window size.
 - Leftover temp files from a crash or power loss are cleaned up before the next operation in that folder.
