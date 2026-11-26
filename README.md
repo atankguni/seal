@@ -25,6 +25,10 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 5. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
 6. When it's done, **Show in Finder** (or Explorer) takes you to the result.
 
+Two more modes work on `.seal` files:
+- **Verify** checks the password and that every part of the file is intact, without writing anything. Handy for backups.
+- **Change Password** re-encrypts the file in place with a new password, without ever writing the decrypted contents to disk. You can keep its keyfile, switch to a new one, or stop using one. The file is replaced only after it has been fully checked, so a wrong password or a damaged file changes nothing.
+
 When decrypting, the result gets its original name in the folder shown under **Save to**. If that name is taken, Seal adds a number (`report (1).pdf`) instead of overwriting.
 
 You can also start Seal with a file or folder already selected: `seal path/to/item`.

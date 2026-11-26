@@ -22,7 +22,7 @@ PASSWORD = "a long passphrase"
 
 
 def test_mode_labels_round_trip() -> None:
-    assert [m.label for m in Mode] == ["Encrypt", "Decrypt"]
+    assert [m.label for m in Mode] == ["Encrypt", "Decrypt", "Verify", "Change Password"]
     for mode in Mode:
         assert Mode.from_label(mode.label) is mode
 
@@ -257,3 +257,91 @@ def test_trash_messages(tmp_path: Path, plain_file: Path) -> None:
     )
     text = trash_confirmation(plain_file)
     assert '"doc.txt"' in text and "remember the password" in text
+
+
+# ------------------------------------------------- verify / change password --
+
+
+def test_mode_properties() -> None:
+    assert [m for m in Mode if m.has_output] == [Mode.ENCRYPT, Mode.DECRYPT]
+    assert [m for m in Mode if m.sets_new_password] == [Mode.ENCRYPT, Mode.REKEY]
+    assert not Mode.ENCRYPT.needs_seal_file and Mode.VERIFY.needs_seal_file
+
+
+def test_seal_file_keeps_verify_and_rekey_modes(seal_file: Path, plain_file: Path) -> None:
+    assert mode_for_file(seal_file, Mode.ENCRYPT) is Mode.DECRYPT
+    assert mode_for_file(seal_file, Mode.VERIFY) is Mode.VERIFY
+    assert mode_for_file(seal_file, Mode.REKEY) is Mode.REKEY
+    assert mode_for_file(plain_file, Mode.REKEY) is Mode.ENCRYPT
+
+
+def test_validate_verify(seal_file: Path, plain_file: Path) -> None:
+    assert validate_job(Mode.VERIFY, seal_file, seal_file, PASSWORD, "") is None
+    assert validate_job(Mode.VERIFY, seal_file, seal_file, "", "") == "Please enter the password."
+    assert validate_job(Mode.VERIFY, plain_file, plain_file, PASSWORD, "") == (
+        "This is not a Seal file."
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "new", "confirm", "message"),
+    [
+        (PASSWORD, "new password 1", "new password 1", None),
+        ("", "new password 1", "new password 1", "current password"),
+        (PASSWORD, "", "", "new password"),
+        (PASSWORD, "new password 1", "new password 2", "do not match"),
+        (PASSWORD, "abc", "abc", None),  # weak is allowed
+    ],
+)
+def test_validate_rekey(
+    seal_file: Path, current: str, new: str, confirm: str, message: str | None
+) -> None:
+    error = validate_job(Mode.REKEY, seal_file, seal_file, current, confirm, new_password=new)
+    if message is None:
+        assert error is None
+    else:
+        assert error is not None and message in error
+
+
+def test_validate_rekey_keyfiles(seal_file: Path, tmp_path: Path) -> None:
+    def check(new_keyfile: Path) -> str | None:
+        return validate_job(
+            Mode.REKEY,
+            seal_file,
+            seal_file,
+            PASSWORD,
+            "n",
+            new_password="n",
+            new_keyfile=new_keyfile,
+        )
+
+    assert check(tmp_path / "missing.key") == "The keyfile does not exist."
+    assert check(seal_file) == "The keyfile can't be the encrypted file itself."
+
+
+def test_new_keyfile_for_rekey(tmp_path: Path) -> None:
+    from seal.gui.logic import new_keyfile_for_rekey
+
+    current, chosen = tmp_path / "old", tmp_path / "new"
+    assert new_keyfile_for_rekey(True, True, current, chosen) == current
+    assert new_keyfile_for_rekey(True, False, current, chosen) == chosen
+    assert new_keyfile_for_rekey(True, False, current, None) is None
+    assert new_keyfile_for_rekey(False, True, None, chosen) == chosen  # "keep" n/a
+    assert new_keyfile_for_rekey(False, True, None, None) is None
+
+
+def test_verify_and_rekey_messages(tmp_path: Path) -> None:
+    from seal.gui.logic import describe_rekeyed, describe_verified
+
+    assert describe_verified(crypto.Metadata(crypto.Kind.FOLDER, "Photos")) == (
+        'The password is correct and the file is intact. It contains the folder "Photos".'
+    )
+    result = crypto.Result(tmp_path / "a.seal", crypto.Kind.FILE)
+    base = "Password changed for a.seal. The old password no longer opens it."
+    key = tmp_path / "k"
+    assert describe_rekeyed(result, False, None, False) == base
+    assert describe_rekeyed(result, True, None, False) == base + " It no longer needs a keyfile."
+    assert describe_rekeyed(result, True, key, True) == base + " It still needs the same keyfile."
+    assert describe_rekeyed(result, False, key, False).endswith(
+        "It now needs the new keyfile: keep it safe."
+    )

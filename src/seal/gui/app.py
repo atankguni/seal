@@ -12,9 +12,11 @@ import sys
 import threading
 import tkinter as tk
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, messagebox
+from typing import Any
 
 import customtkinter as ctk
 from tkinterdnd2 import COPY, DND_FILES, TkinterDnD
@@ -24,10 +26,13 @@ from seal.gui.logic import (
     Mode,
     decrypt_destination,
     describe_kept,
+    describe_rekeyed,
     describe_result,
+    describe_verified,
     initial_file_from_argv,
     mode_for_file,
     needs_keyfile,
+    new_keyfile_for_rekey,
     pick_dropped_path,
     suggest_output,
     trash_confirmation,
@@ -35,8 +40,8 @@ from seal.gui.logic import (
 )
 from seal.platform import reveal_in_file_manager, reveal_label, trash_name
 
-MIN_SIZE = (500, 600)
-DEFAULT_SIZE = (540, 640)
+MIN_SIZE = (570, 660)  # fits every mode, including Change Password with a keyfile
+DEFAULT_SIZE = (580, 680)
 ERROR_COLOR = ("#c0392b", "#ff6b6b")
 SUCCESS_COLOR = ("#1e8449", "#58d68d")
 STRENGTH_COLORS = {
@@ -44,6 +49,20 @@ STRENGTH_COLORS = {
     strength.FAIR: ("#b9770e", "#f5b041"),
     strength.STRONG: SUCCESS_COLOR,
 }
+
+
+@dataclass(frozen=True)
+class Job:
+    """Everything the worker needs, read from the widgets on the main thread."""
+
+    mode: Mode
+    in_path: Path
+    out_path: Path
+    password: str
+    keyfile: Path | None
+    new_password: str = ""  # Change Password
+    new_keyfile: Path | None = None  # Change Password: keyfile afterwards (None: none)
+    trash_original: bool = False  # Encrypt
 
 
 class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -67,6 +86,8 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cancel_event = threading.Event()
         self.last_output: Path | None = None
         self.keyfile: Path | None = None
+        self.new_keyfile: Path | None = None  # Change Password
+        self.input_needs_keyfile = False
         # Output path the user already confirmed in the native "Save as" dialog,
         # so we don't ask a second time about overwriting it.
         self.dialog_confirmed_output: Path | None = None
@@ -74,6 +95,8 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.input_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.keyfile_var = tk.StringVar()
+        self.new_keyfile_var = tk.StringVar()
+        self.keep_keyfile_var = tk.BooleanVar(value=True)
         self.hide_name_var = tk.BooleanVar(value=self.prefs.hide_name)
         # Deliberately not remembered: moving files away should never happen
         # because of a choice made in an earlier session.
@@ -155,7 +178,8 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         options.grid(row=4, column=0, sticky="ew", pady=(4, 0), **pad)
         options.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(options, text="Keyfile").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.keyfile_label = ctk.CTkLabel(options, text="Keyfile")
+        self.keyfile_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.keyfile_entry = ctk.CTkEntry(options, textvariable=self.keyfile_var, state="readonly")
         self.keyfile_entry.grid(row=0, column=1, sticky="ew", pady=4)
         self.keyfile_button = ctk.CTkButton(
@@ -197,6 +221,44 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.trash_check.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
+        # Change Password: what the file needs afterwards.
+        self.keep_keyfile_check = ctk.CTkCheckBox(
+            options,
+            text="Keep the current keyfile",
+            variable=self.keep_keyfile_var,
+            command=self._update_new_keyfile_state,
+        )
+        self.keep_keyfile_check.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.new_keyfile_label = ctk.CTkLabel(options, text="New keyfile")
+        self.new_keyfile_label.grid(row=5, column=0, sticky="w", padx=(0, 8))
+        self.new_keyfile_entry = ctk.CTkEntry(
+            options, textvariable=self.new_keyfile_var, state="readonly"
+        )
+        self.new_keyfile_entry.grid(row=5, column=1, sticky="ew", pady=4)
+        self.new_keyfile_button = ctk.CTkButton(
+            options, text="Choose…", width=70, command=self._choose_new_keyfile
+        )
+        self.new_keyfile_button.grid(row=5, column=2, padx=(8, 0))
+        self.new_keyfile_clear_button = ctk.CTkButton(
+            options,
+            text="Clear",
+            width=70,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray10", "gray90"),
+            command=self._clear_new_keyfile,
+        )
+        self.new_keyfile_clear_button.grid(row=5, column=3, padx=(6, 0))
+        self.new_keyfile_hint = ctk.CTkLabel(
+            options,
+            text="Optional. Leave empty if the file should need only the password.",
+            text_color="gray",
+            font=ctk.CTkFont(size=12),
+            wraplength=420,
+            justify="left",
+        )
+        self.new_keyfile_hint.grid(row=6, column=1, columnspan=3, sticky="w")
+
         # Passwords ---------------------------------------------------------
         pw = ctk.CTkFrame(self, fg_color="transparent")
         pw.grid(row=5, column=0, sticky="ew", pady=(8, 0), **pad)
@@ -217,11 +279,13 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.toggle_button.grid(row=0, column=1, padx=(8, 0))
 
+        self.new_password_entry = ctk.CTkEntry(pw, show="•", placeholder_text="New password")
+        self.new_password_entry.grid(row=1, column=0, sticky="ew", pady=4)
         self.confirm_entry = ctk.CTkEntry(pw, show="•", placeholder_text="Confirm password")
-        self.confirm_entry.grid(row=1, column=0, sticky="ew", pady=4)
+        self.confirm_entry.grid(row=2, column=0, sticky="ew", pady=4)
 
         self.strength_label = ctk.CTkLabel(pw, text="", font=ctk.CTkFont(size=12, weight="bold"))
-        self.strength_label.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.strength_label.grid(row=3, column=0, columnspan=2, sticky="w")
         self.hint_label = ctk.CTkLabel(
             pw,
             text="A passphrase of several words is best. "
@@ -229,9 +293,9 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             text_color="gray",
             font=ctk.CTkFont(size=12),
         )
-        self.hint_label.grid(row=3, column=0, columnspan=2, sticky="w")
+        self.hint_label.grid(row=4, column=0, columnspan=2, sticky="w")
 
-        for entry in (self.password_entry, self.confirm_entry):
+        for entry in (self.password_entry, self.new_password_entry, self.confirm_entry):
             entry.bind("<KeyRelease>", lambda _e: self._on_password_typed())
             entry.bind("<Return>", lambda _e: self._on_action())
 
@@ -273,26 +337,54 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._set_status("")
         self._hide_reveal()
         encrypting = mode is Mode.ENCRYPT
+        rekey = mode is Mode.REKEY
         # Encrypt writes one .seal file; decrypt restores into a folder, under
-        # the name stored inside the file.
+        # the name stored inside the file. Verify writes nothing and Change
+        # Password replaces the file itself, so they have no output row.
         self.output_label.configure(text="Save as" if encrypting else "Save to")
-        for widget in (
-            self.confirm_entry,
-            self.strength_label,
-            self.hint_label,
-            self.keyfile_hint,
-            self.hide_name_check,
-            self.trash_check,
-        ):
-            if encrypting:
-                widget.grid()
-            else:
-                widget.grid_remove()
-        if not encrypting:
+        self._show(mode.has_output, self.output_label, self.output_entry, self.change_button)
+        self._show(encrypting, self.keyfile_hint, self.hide_name_check, self.trash_check)
+        self._show(mode.sets_new_password, self.confirm_entry, self.strength_label, self.hint_label)
+        self._show(rekey, self.new_password_entry)
+        self.keyfile_label.configure(text="Current keyfile" if rekey else "Keyfile")
+        self.password_entry.configure(placeholder_text="Current password" if rekey else "Password")
+        self.confirm_entry.configure(
+            placeholder_text="Confirm new password" if rekey else "Confirm password"
+        )
+        if not mode.sets_new_password:
             self._clear(self.confirm_entry)
+        if not rekey:
+            self._clear(self.new_password_entry)
+        self._update_new_keyfile_state()
         self._suggest_output()
         self._update_strength()
         self._update_action_state()
+
+    @staticmethod
+    def _show(visible: bool, *widgets: Any) -> None:
+        for widget in widgets:
+            if visible:
+                widget.grid()
+            else:
+                widget.grid_remove()
+
+    def _update_new_keyfile_state(self) -> None:
+        """Change Password: "Keep the current keyfile" only for files that have
+        one; while it is ticked, the "New keyfile" row is unused."""
+        rekey = self.mode is Mode.REKEY
+        self._show(rekey and self.input_needs_keyfile, self.keep_keyfile_check)
+        self._show(
+            rekey,
+            self.new_keyfile_label,
+            self.new_keyfile_entry,
+            self.new_keyfile_button,
+            self.new_keyfile_clear_button,
+            self.new_keyfile_hint,
+        )
+        keeping = self.input_needs_keyfile and self.keep_keyfile_var.get()
+        state = "disabled" if keeping or self.busy else "normal"
+        for widget in (self.new_keyfile_button, self.new_keyfile_clear_button):
+            widget.configure(state=state)
 
     # ------------------------------------------- window setup / OS hooks --
 
@@ -348,7 +440,9 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         """Select a file or folder and switch to the mode that fits it."""
         self.input_var.set(str(path))
         self.trash_var.set(False)  # a new input needs a new, explicit choice
-        detected = mode_for_file(path)
+        self.keep_keyfile_var.set(True)
+        self.input_needs_keyfile = needs_keyfile(path)
+        detected = mode_for_file(path, self.mode)
         switched = detected is not self.mode
         if switched:
             self.mode_selector.set(detected.label)  # does not fire the command
@@ -358,7 +452,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             notes.append("Seal file detected: switched to Decrypt.")
         elif switched:
             notes.append("Not a Seal file: switched to Encrypt.")
-        if detected is Mode.DECRYPT and needs_keyfile(path) and self.keyfile is None:
+        if detected.needs_seal_file and self.input_needs_keyfile and self.keyfile is None:
             notes.append("This file needs its keyfile.")
         if notes:
             self._set_status(" ".join(notes))
@@ -385,11 +479,13 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 state="disabled" if cancelling else "normal",
             )
             return
+        mode = self.mode
         ready = bool(
             self.input_var.get()
-            and self.output_var.get()
+            and (self.output_var.get() or not mode.has_output)
             and self.password_entry.get()
-            and (self.mode is Mode.DECRYPT or self.confirm_entry.get())
+            and (mode is not Mode.REKEY or self.new_password_entry.get())
+            and (self.confirm_entry.get() or not mode.sets_new_password)
         )
         self.action_button.configure(text=self.mode.label, state="normal" if ready else "disabled")
 
@@ -398,8 +494,10 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._update_action_state()
 
     def _update_strength(self) -> None:
-        password = self.password_entry.get()
-        if self.mode is not Mode.ENCRYPT or not password:
+        # Rate the password being set: the new one when changing passwords.
+        entry = self.new_password_entry if self.mode is Mode.REKEY else self.password_entry
+        password = entry.get()
+        if not self.mode.sets_new_password or not password:
             self.strength_label.configure(text="")
             return
         result = strength.estimate(password)
@@ -413,7 +511,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         # CTkEntry.configure(show=...) is placeholder-aware: the placeholder
         # stays readable and the setting applies once the user types.
         show = "" if self.passwords_visible else "•"
-        for entry in (self.password_entry, self.confirm_entry):
+        for entry in (self.password_entry, self.new_password_entry, self.confirm_entry):
             entry.configure(show=show)
         self.toggle_button.configure(text="Hide" if self.passwords_visible else "Show")
 
@@ -442,11 +540,14 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.keyfile_clear_button,
             self.hide_name_check,
             self.trash_check,
+            self.keep_keyfile_check,
             self.password_entry,
+            self.new_password_entry,
             self.confirm_entry,
             self.toggle_button,
         ):
             widget.configure(state=state)
+        self._update_new_keyfile_state()  # its buttons also depend on "keep"
         if busy:
             # Key derivation reports nothing, so show an indeterminate bar
             # until the first progress callback arrives.
@@ -521,6 +622,16 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.keyfile = Path(path)
             self.keyfile_var.set(str(self.keyfile))
 
+    def _choose_new_keyfile(self) -> None:
+        path = filedialog.askopenfilename(parent=self, title="Choose the new keyfile")
+        if path:
+            self.new_keyfile = Path(path)
+            self.new_keyfile_var.set(str(self.new_keyfile))
+
+    def _clear_new_keyfile(self) -> None:
+        self.new_keyfile = None
+        self.new_keyfile_var.set("")
+
     def _clear_keyfile(self) -> None:
         self.keyfile = None
         self.keyfile_var.set("")
@@ -535,22 +646,34 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
     # ------------------------------------------------------------- action --
 
-    def _validate(self) -> tuple[Path, Path, str, Path | None] | None:
+    def _validate(self) -> Job | None:
         """Validate on the main thread (dialogs must run here). Returns the
-        job arguments, or None after telling the user what is wrong."""
+        job, or None after telling the user what is wrong."""
+        mode = self.mode
         in_path = Path(self.input_var.get())
-        out_path = Path(self.output_var.get())
+        out_path = Path(self.output_var.get()) if mode.has_output else in_path
         password = self.password_entry.get()
+        new_password = self.new_password_entry.get() if mode is Mode.REKEY else ""
+        new_keyfile = new_keyfile_for_rekey(
+            self.input_needs_keyfile, self.keep_keyfile_var.get(), self.keyfile, self.new_keyfile
+        )
 
         error = validate_job(
-            self.mode, in_path, out_path, password, self.confirm_entry.get(), self.keyfile
+            mode,
+            in_path,
+            out_path,
+            password,
+            self.confirm_entry.get(),
+            self.keyfile,
+            new_password=new_password,
+            new_keyfile=new_keyfile,
         )
         if error is not None:
             self._set_status(error, "error")
             return None
 
         if (
-            self.mode is Mode.ENCRYPT
+            mode is Mode.ENCRYPT
             and in_path.is_file()
             and crypto.is_seal_file(in_path)
             and not messagebox.askyesno(
@@ -564,7 +687,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         # Decrypting never overwrites (it numbers the name instead), so only
         # encrypting can need this question.
         if (
-            self.mode is Mode.ENCRYPT
+            mode is Mode.ENCRYPT
             and out_path.exists()
             and out_path != self.dialog_confirmed_output
             and not messagebox.askyesno(
@@ -575,7 +698,25 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             )
         ):
             return None
-        return in_path, out_path, password, self.keyfile
+
+        trash_original = mode is Mode.ENCRYPT and self.trash_var.get()
+        if trash_original and not messagebox.askyesno(
+            f"Move the original to the {trash_name()}?",
+            trash_confirmation(in_path),
+            icon="warning",
+            parent=self,
+        ):
+            return None
+        return Job(
+            mode,
+            in_path,
+            out_path,
+            password,
+            self.keyfile,
+            new_password=new_password,
+            new_keyfile=new_keyfile if mode is Mode.REKEY else None,
+            trash_original=trash_original,
+        )
 
     def _on_action(self) -> None:
         if self.busy:
@@ -586,23 +727,13 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         job = self._validate()
         if job is None:
             return
-        in_path, out_path, password, keyfile = job
-        mode = self.mode
-        trash_original = mode is Mode.ENCRYPT and self.trash_var.get()
-        if trash_original and not messagebox.askyesno(
-            f"Move the original to the {trash_name()}?",
-            trash_confirmation(in_path),
-            icon="warning",
-            parent=self,
-        ):
-            return
         self._hide_reveal()
-        self._set_status("Deriving key…" if mode is Mode.ENCRYPT else "Checking password…")
+        self._set_status("Deriving key…" if job.mode is Mode.ENCRYPT else "Checking password…")
         self.cancel_event = threading.Event()
         self._set_busy(True)
         self.worker = threading.Thread(
             target=self._worker,
-            args=(mode, in_path, out_path, password, keyfile, trash_original, self.cancel_event),
+            args=(job, self.cancel_event),
             daemon=True,
         )
         self.worker.start()
@@ -616,16 +747,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._set_status("Cancelling…")
         self._update_action_state()
 
-    def _worker(
-        self,
-        mode: Mode,
-        in_path: Path,
-        out_path: Path,
-        password: str,
-        keyfile: Path | None,
-        trash_original: bool,
-        cancel: threading.Event,
-    ) -> None:
+    def _worker(self, job: Job, cancel: threading.Event) -> None:
         """Runs off the main thread. Must not touch any widget directly."""
         last_reported = -1
 
@@ -640,47 +762,42 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
         result_path: Path | None = None
         status_kind = "success"
+        error: str | None = None
         try:
-            kept_reason: str | None = None
-            if mode is Mode.ENCRYPT:
-                before = trash.snapshot(in_path) if trash_original else None
-                result = crypto.encrypt_file(
-                    in_path, out_path, password, keyfile=keyfile, progress=progress, cancel=cancel
-                )
-                if before is not None:
-                    self._schedule(self._set_status, "Checking the encrypted file…")
-                    try:
-                        trash.trash_original(
-                            in_path,
-                            result.path,
-                            password,
-                            before,
-                            keyfile=keyfile,
-                            progress=progress,
-                            cancel=cancel,
-                        )
-                    except trash.OriginalKept as exc:
-                        kept_reason = str(exc)
-            else:
+            if job.mode is Mode.ENCRYPT:
+                message, status_kind, result_path = self._encrypt(job, progress, cancel)
+            elif job.mode is Mode.DECRYPT:
                 # out_path is a folder; the name comes from inside the file and
                 # is numbered rather than overwriting anything.
                 result = crypto.decrypt_file(
-                    in_path,
-                    lambda meta: decrypt_destination(out_path, meta),
-                    password,
-                    keyfile=keyfile,
+                    job.in_path,
+                    lambda meta: decrypt_destination(job.out_path, meta),
+                    job.password,
+                    keyfile=job.keyfile,
                     progress=progress,
                     cancel=cancel,
                 )
-            if kept_reason is not None:
-                # The encryption itself worked; only the Trash step didn't.
-                message, status_kind = describe_kept(result, kept_reason), "normal"
+                message, result_path = describe_result(job.mode, result), result.path
+            elif job.mode is Mode.VERIFY:
+                meta = crypto.verify_file(
+                    job.in_path, job.password, keyfile=job.keyfile, progress=progress, cancel=cancel
+                )
+                message = describe_verified(meta)
             else:
-                message = describe_result(mode, result, trashed=trash_original)
-            if mode is Mode.ENCRYPT and keyfile is not None:
-                message += " Keep the keyfile safe: it's needed to decrypt."
-            result_path = result.path
-            error = None
+                had_keyfile = crypto.read_info(job.in_path).needs_keyfile
+                result = crypto.rekey_file(
+                    job.in_path,
+                    job.in_path,
+                    job.password,
+                    job.new_password,
+                    keyfile=job.keyfile,
+                    new_keyfile=job.new_keyfile,
+                    progress=progress,
+                    cancel=cancel,
+                )
+                kept = job.new_keyfile is not None and job.new_keyfile == job.keyfile
+                message = describe_rekeyed(result, had_keyfile, job.new_keyfile, kept)
+                result_path = result.path
         except crypto.CancelledError as exc:
             error, message = "cancelled", str(exc)
         except crypto.SealError as exc:
@@ -688,6 +805,43 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         except Exception as exc:  # unexpected: show the type, never the password
             error, message = "unexpected", f"Unexpected error ({type(exc).__name__})."
         self._schedule(self._on_done, error, message, result_path, status_kind)
+
+    def _encrypt(
+        self, job: Job, progress: crypto.ProgressCallback, cancel: threading.Event
+    ) -> tuple[str, str, Path]:
+        """Encrypt, then (if asked) check the result and trash the original.
+        Returns (message, status kind, result path). Worker thread."""
+        before = trash.snapshot(job.in_path) if job.trash_original else None
+        result = crypto.encrypt_file(
+            job.in_path,
+            job.out_path,
+            job.password,
+            keyfile=job.keyfile,
+            progress=progress,
+            cancel=cancel,
+        )
+        status_kind = "success"
+        if before is None:
+            message = describe_result(job.mode, result)
+        else:
+            self._schedule(self._set_status, "Checking the encrypted file…")
+            try:
+                trash.trash_original(
+                    job.in_path,
+                    result.path,
+                    job.password,
+                    before,
+                    keyfile=job.keyfile,
+                    progress=progress,
+                    cancel=cancel,
+                )
+                message = describe_result(job.mode, result, trashed=True)
+            except trash.OriginalKept as exc:
+                # The encryption itself worked; only the Trash step didn't.
+                message, status_kind = describe_kept(result, str(exc)), "normal"
+        if job.keyfile is not None:
+            message += " Keep the keyfile safe: it's needed to decrypt."
+        return message, status_kind, result.path
 
     def _schedule(self, callback: Callable[..., object], *args: object) -> None:
         """Hand work to the Tk main loop; ignore it if the window is closing."""
@@ -703,7 +857,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.progress_determinate = True
             self.progress.stop()
             self.progress.configure(mode="determinate")
-            self._set_status("Encrypting…" if self.mode is Mode.ENCRYPT else "Decrypting…")
+            self._set_status(self.mode.working_status)
         self.progress.set(fraction)
 
     def _on_done(
@@ -712,15 +866,23 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._set_busy(False)
         if error is None:
             self._clear(self.password_entry)
+            self._clear(self.new_password_entry)
             self._clear(self.confirm_entry)
             self._toggle_password_visibility(False)
             self._update_strength()
             self._update_action_state()
             self.dialog_confirmed_output = None
             self.trash_var.set(False)
+            if self.mode is Mode.REKEY and out_path is not None:
+                # The keyfile requirement may have changed.
+                self.input_needs_keyfile = needs_keyfile(out_path)
+                self.keep_keyfile_var.set(True)
+                self._clear_new_keyfile()
+                self._update_new_keyfile_state()
             self._set_status(message, status_kind)
             self.last_output = out_path
-            self.reveal_button.grid()
+            if out_path is not None:
+                self.reveal_button.grid()
         elif error == "cancelled":
             self._set_status(message)
         else:

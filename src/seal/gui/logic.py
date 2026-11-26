@@ -14,15 +14,44 @@ from seal.platform import trash_name
 class Mode(Enum):
     ENCRYPT = "encrypt"
     DECRYPT = "decrypt"
+    VERIFY = "verify"  # check password + whole file, write nothing
+    REKEY = "rekey"  # change the password (and/or keyfile) in place
 
     @property
     def label(self) -> str:
         """Text shown on the mode selector and the action button."""
-        return self.value.capitalize()
+        return "Change Password" if self is Mode.REKEY else self.value.capitalize()
 
     @classmethod
     def from_label(cls, label: str) -> Mode:
-        return cls(label.lower())
+        for mode in cls:
+            if mode.label == label:
+                return mode
+        raise ValueError(label)
+
+    @property
+    def needs_seal_file(self) -> bool:
+        return self is not Mode.ENCRYPT
+
+    @property
+    def has_output(self) -> bool:
+        """Verify writes nothing and Change Password replaces the file itself."""
+        return self in (Mode.ENCRYPT, Mode.DECRYPT)
+
+    @property
+    def sets_new_password(self) -> bool:
+        """Has a (new) password to confirm and rate."""
+        return self in (Mode.ENCRYPT, Mode.REKEY)
+
+    @property
+    def working_status(self) -> str:
+        """Status text while data is being processed."""
+        return {
+            Mode.ENCRYPT: "Encrypting…",
+            Mode.DECRYPT: "Decrypting…",
+            Mode.VERIFY: "Verifying…",
+            Mode.REKEY: "Re-encrypting…",
+        }[self]
 
 
 ONE_AT_A_TIME = "Drop one file or folder at a time."
@@ -34,9 +63,11 @@ def suggest_output(in_path: Path, mode: Mode, hide_name: bool = False) -> Path:
     Encrypt: the .seal file to write (a random name if hide_name).
     Decrypt: the folder to restore into; the name comes from the file itself.
     """
+    if mode is Mode.ENCRYPT:
+        return in_path.parent / random_name() if hide_name else encrypted_name(in_path)
     if mode is Mode.DECRYPT:
         return in_path.parent
-    return in_path.parent / random_name() if hide_name else encrypted_name(in_path)
+    return in_path  # Verify / Change Password: no separate output
 
 
 def decrypt_destination(folder: Path, meta: crypto.Metadata) -> Path:
@@ -45,9 +76,13 @@ def decrypt_destination(folder: Path, meta: crypto.Metadata) -> Path:
     return unique_path(folder / meta.name)
 
 
-def mode_for_file(path: Path) -> Mode:
-    """Decrypt if the file is a Seal file (by content, not extension)."""
-    return Mode.DECRYPT if path.is_file() and crypto.is_seal_file(path) else Mode.ENCRYPT
+def mode_for_file(path: Path, current: Mode = Mode.ENCRYPT) -> Mode:
+    """The mode that fits path: Encrypt for anything that isn't a Seal file
+    (by content, not extension). For a Seal file, keep the current mode if it
+    works on Seal files (Verify, Change Password), otherwise Decrypt."""
+    if not (path.is_file() and crypto.is_seal_file(path)):
+        return Mode.ENCRYPT
+    return current if current.needs_seal_file else Mode.DECRYPT
 
 
 def needs_keyfile(path: Path) -> bool:
@@ -94,8 +129,15 @@ def validate_job(
     password: str,
     confirmation: str,
     keyfile: Path | None = None,
+    *,
+    new_password: str = "",
+    new_keyfile: Path | None = None,
 ) -> str | None:
     """Return a user-facing error message, or None if the job can start.
+
+    `confirmation` confirms the password being set: `password` when
+    encrypting, `new_password` when changing the password. `out_path` is
+    ignored for Verify and Change Password.
 
     Uses the same checks as seal.crypto, so the UI and the crypto layer can
     never disagree. Questions for the user (overwrite? encrypt twice?) are
@@ -112,17 +154,61 @@ def validate_job(
 
         crypto.check_decrypt_input(in_path)
         info = crypto.read_info(in_path)
-        if not out_path.is_dir():
+        if mode is Mode.DECRYPT and not out_path.is_dir():
             return "Choose an existing folder to save the decrypted file in."
         if not password:
-            return "Please enter the password."
+            return (
+                "Please enter the password."
+                if mode is not Mode.REKEY
+                else ("Please enter the current password.")
+            )
         if info.needs_keyfile and keyfile is None:
             return "This file needs its keyfile. Choose it under Keyfile."
+        if mode is Mode.REKEY:
+            if not new_password:
+                return "Please enter a new password."
+            if new_password != confirmation:
+                return "The new passwords do not match."
+            crypto.check_keyfile(new_keyfile)
+            if new_keyfile is not None and new_keyfile.resolve() == in_path.resolve():
+                return "The keyfile can't be the encrypted file itself."
     except crypto.NotASealFileError:
         return "This is not a Seal file."
     except crypto.SealError as exc:
         return str(exc)
     return None
+
+
+def new_keyfile_for_rekey(
+    file_needs_keyfile: bool, keep_current: bool, current: Path | None, chosen: Path | None
+) -> Path | None:
+    """The keyfile the file will need after Change Password (None: no keyfile).
+
+    "Keep the current keyfile" only applies to files that have one; otherwise
+    (or when unticked) the "New keyfile" choice decides, and empty means none.
+    """
+    if file_needs_keyfile and keep_current:
+        return current
+    return chosen
+
+
+def describe_verified(meta: crypto.Metadata) -> str:
+    what = "folder" if meta.kind is crypto.Kind.FOLDER else "file"
+    return f'The password is correct and the file is intact. It contains the {what} "{meta.name}".'
+
+
+def describe_rekeyed(
+    result: crypto.Result, had_keyfile: bool, new_keyfile: Path | None, kept_keyfile: bool
+) -> str:
+    message = f"Password changed for {result.path.name}. The old password no longer opens it."
+    if new_keyfile is None:
+        if had_keyfile:
+            message += " It no longer needs a keyfile."
+    elif kept_keyfile:
+        message += " It still needs the same keyfile."
+    else:
+        message += " It now needs the new keyfile: keep it safe."
+    return message
 
 
 def describe_result(mode: Mode, result: crypto.Result, trashed: bool = False) -> str:

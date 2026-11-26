@@ -148,12 +148,15 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 
 ### 6.1. Window Configuration
 *   **Title:** "Seal"
-*   **Minimum size:** 500x600 pixels.
+*   **Minimum size:** 570x660 (fits every mode; a test checks it). Default 580x680, or the remembered size.
 *   **Theme:** Follow the system theme: `ctk.set_appearance_mode("system")`.
 
 ### 6.2. Layout (top to bottom, using `grid`)
 1.  **Header:** Title "Seal", subtitle "Secure File Encryption".
-2.  **Mode selector:** `CTkSegmentedButton` with "Encrypt" / "Decrypt". Switching mode clears the status, updates labels and the button, shows/hides encrypt-only widgets and re-suggests the output.
+2.  **Mode selector:** `CTkSegmentedButton` with "Encrypt" / "Decrypt" / "Verify" / "Change Password". Switching mode clears the status, updates labels and the button, shows/hides the widgets each mode uses and re-suggests the output.
+    *   **Verify:** input (`.seal`), Keyfile, Password. No output row. Calls `verify_file`; success: 'The password is correct and the file is intact. It contains the file "report.pdf".' Nothing is written.
+    *   **Change Password:** input (`.seal`), "Current keyfile", "Current password", "New password", "Confirm new password" (the strength label rates the new one). No output row: the file is replaced in place by `rekey_file`, only after full verification. Keyfile afterwards: "Keep the current keyfile" (shown only if the file has one, ticked by default; while ticked the next row is disabled), else "New keyfile" (Choose…/Clear; empty means password only). The message says whether it still needs the same keyfile, a new one, or none.
+    *   Choosing a Seal file while in Verify or Change Password stays in that mode; otherwise Seal files switch to Decrypt and anything else to Encrypt.
 3.  **Input:** read-only `CTkEntry` + "File…" (`askopenfilename`) and "Folder…" (`askdirectory`) buttons. A tip below mentions drag and drop (only if tkdnd loaded).
 4.  **Output:** label "Save as" (encrypt: a `.seal` file, "Change…" opens `asksaveasfilename`) or "Save to" (decrypt: a folder, "Change…" opens `askdirectory`).
 5.  **Options:**
@@ -311,7 +314,7 @@ def rekey_file(in_path: Path, out_path: Path, password: str, new_password: str, 
 10. **Large files (multi-GB):** memory stays flat thanks to streaming; progress bar moves smoothly.
 
 ## 9. Tests (pytest)
-`tests/test_crypto.py` covers the format and operations, `tests/test_cli.py` the command line, `tests/test_settings.py` preferences, `tests/test_strength.py` the strength estimate, and `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`). Use `tmp_path`. `tests/conftest.py` sets the cheapest allowed KDF settings for new files. Cover:
+`tests/test_crypto.py` covers the format and operations, `tests/test_cli.py` the command line, `tests/test_settings.py` preferences, `tests/test_strength.py` the strength estimate, `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`), and `tests/test_gui_app.py` the real window, hidden: it selects files, types passwords and clicks, with the real worker thread and `mainloop()` (skipped where Tk can't open a window). Use `tmp_path`. `tests/conftest.py` sets the cheapest allowed KDF settings for new files. Cover:
 *   Round-trip for sizes `0`, `1`, `CHUNK_SIZE - 1`, `CHUNK_SIZE`, `CHUNK_SIZE + 1`, `3 * CHUNK_SIZE + 7`; folders (nested, empty folders, empty files, Unicode names).
 *   Unicode password round-trip, including NFC vs NFD forms of the same password.
 *   Wrong password → `AuthenticationError`, the output chooser is never called, and nothing is written.
