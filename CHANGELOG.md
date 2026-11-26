@@ -11,7 +11,11 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - Password strength rating while typing.
 - "Show in Finder/Explorer" button after a successful operation.
 - Starting Seal with a file argument preselects that file.
-- `seal` command and `python -m seal` entry points.
+- `seal` command and `python -m seal` entry points; `seal-gui` opens the app without a console on Windows.
+- Command-line mode: `seal encrypt` / `seal decrypt` with `-o`, `--force`, `--quiet` and `--password-stdin`; exit code 3 for a wrong password or damaged file.
+- Drag and drop a file onto the window (via `tkinterdnd2`).
+- App icon, and a PyInstaller build (`packaging/seal.spec`) that registers `.seal` files on macOS.
+- Linux desktop entry and `.seal` MIME type (`packaging/linux/install.sh`).
 
 ### Changed
 - Project restructured: `src/` layout, `pyproject.toml`, GUI code in `seal.gui`, OS-specific code in `seal.platform`, docs in `docs/`.

@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import io
+import sys
+from pathlib import Path
+
+import pytest
+
+from seal import cli, crypto
+
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture(autouse=True)
+def fast_kdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crypto, "SCRYPT_LOG2_N", 14)
+
+
+def run(monkeypatch: pytest.MonkeyPatch, args: list[str], stdin: str = "") -> int:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    return cli.main(args)
+
+
+@pytest.fixture
+def doc(tmp_path: Path) -> Path:
+    f = tmp_path / "doc.txt"
+    f.write_bytes(b"top secret\n" * 1000)
+    return f
+
+
+def test_round_trip_with_default_names(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], PASSWORD + "\n") == 0
+    enc = doc.with_name("doc.txt.seal")
+    assert crypto.is_seal_file(enc)
+    assert "The original file was not deleted" in capsys.readouterr().err
+
+    original = doc.read_bytes()
+    doc.unlink()
+    assert run(monkeypatch, ["decrypt", str(enc), "--password-stdin"], PASSWORD + "\n") == 0
+    assert doc.read_bytes() == original
+
+
+def test_custom_output_and_windows_line_ending(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "custom.bin"
+    args = ["encrypt", str(doc), "-o", str(out), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD + "\r\n") == 0
+    dec = tmp_path / "back.txt"
+    args = ["decrypt", str(out), "-o", str(dec), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == 0
+    assert dec.read_bytes() == doc.read_bytes()
+
+
+def test_wrong_password_exit_code(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(monkeypatch, ["encrypt", str(doc), "--password-stdin", "-q"], PASSWORD)
+    enc = doc.with_name("doc.txt.seal")
+    out = doc.with_name("out.txt")
+    args = ["decrypt", str(enc), "-o", str(out), "--password-stdin"]
+    assert run(monkeypatch, args, "wrong password!!") == cli.EXIT_AUTH_FAILED
+    assert "Wrong password" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_existing_output_needs_force(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    enc = doc.with_name("doc.txt.seal")
+    enc.write_bytes(b"old")
+    args = ["encrypt", str(doc), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
+    assert enc.read_bytes() == b"old"
+    assert run(monkeypatch, [*args, "--force"], PASSWORD) == cli.EXIT_OK
+    assert crypto.is_seal_file(enc)
+
+
+def test_encrypting_a_seal_file_needs_force(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    run(monkeypatch, ["encrypt", str(doc), "--password-stdin", "-q"], PASSWORD)
+    enc = doc.with_name("doc.txt.seal")
+    args = ["encrypt", str(enc), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
+    assert run(monkeypatch, [*args, "--force"], PASSWORD) == cli.EXIT_OK
+
+
+def test_short_password_rejected(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], "short") == cli.EXIT_ERROR
+    assert "at least 10 characters" in capsys.readouterr().err
+    assert not doc.with_name("doc.txt.seal").exists()
+
+
+def test_weak_password_warns(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], "Password2026!") == 0
+    assert "weak" in capsys.readouterr().err
+
+
+def test_decrypt_non_seal_file(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(monkeypatch, ["decrypt", str(doc), "--password-stdin"], PASSWORD) == cli.EXIT_ERROR
+    assert "not a Seal file" in capsys.readouterr().err
+
+
+def test_missing_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    args = ["encrypt", str(tmp_path / "nope.txt"), "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
+
+
+def test_no_terminal_without_password_stdin(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(monkeypatch, ["encrypt", str(doc)]) == cli.EXIT_ERROR
+    assert "--password-stdin" in capsys.readouterr().err
+
+
+def test_bad_arguments_use_argparse_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, ["encrypt"])
+    assert exc.value.code == cli.EXIT_USAGE
+
+
+def test_interrupt_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path
+) -> None:
+    def interrupted(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(crypto, "_derive_key", interrupted)
+    args = ["encrypt", str(doc), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_INTERRUPTED
+    assert not doc.with_name("doc.txt.seal").exists()
+    assert not list(tmp_path.glob(".seal-*.tmp"))
+
+
+@pytest.mark.parametrize("argv", [[], ["some-file.txt"]])
+def test_no_command_opens_the_app(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    opened: list[list[str]] = []
+    fake_gui = type(sys)("seal.gui.app")
+    fake_gui.main = lambda args: opened.append(args)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "seal.gui.app", fake_gui)
+    assert cli.main(argv) == cli.EXIT_OK
+    assert opened == [argv]

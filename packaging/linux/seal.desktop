@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Seal
+GenericName=File Encryption
+Comment=Encrypt and decrypt files with a password
+Exec=seal %f
+Icon=seal
+Terminal=false
+Categories=Utility;Security;
+MimeType=application/x-seal;
+Keywords=encrypt;decrypt;password;security;

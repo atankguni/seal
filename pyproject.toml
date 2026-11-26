@@ -13,6 +13,7 @@ requires-python = ">=3.10"
 dependencies = [
     "customtkinter>=5.2",
     "cryptography>=42",
+    "tkinterdnd2>=0.4",  # drag and drop; Seal still runs if tkdnd can't load
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -26,10 +27,14 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "pyinstaller>=6",
+    "pillow>=10",  # only for packaging/make_icons.py
 ]
 
+[project.scripts]
+seal = "seal.cli:entry_point"  # `seal` opens the app; `seal encrypt|decrypt ...` runs in the terminal
+
 [project.gui-scripts]
-seal = "seal.gui.app:main"
+seal-gui = "seal.gui.app:main"  # opens the app without a console window on Windows
 
 [tool.hatch.version]
 path = "src/seal/__init__.py"
@@ -69,7 +74,7 @@ files = ["src", "tests"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["customtkinter", "customtkinter.*"]
+module = ["customtkinter", "customtkinter.*", "tkinterdnd2", "tkinterdnd2.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-seal">
+    <comment>Seal encrypted file</comment>
+    <icon name="seal"/>
+    <!-- Recognise by content first (magic bytes "SEAL" + version 1), then by extension. -->
+    <magic priority="80">
+      <match type="string" offset="0" value="SEAL\001"/>
+    </magic>
+    <glob pattern="*.seal"/>
+  </mime-type>
+</mime-info>

@@ -21,6 +21,7 @@ All metadata, dependencies and tool settings live in `pyproject.toml` (build bac
 ```
 customtkinter>=5.2
 cryptography>=42
+tkinterdnd2>=0.4     # drag and drop (optional at runtime: the app works if tkdnd can't load)
 ```
 
 ## 3. ⚠️ CRITICAL SECURITY REQUIREMENTS
@@ -145,11 +146,11 @@ While an operation runs, disable **all** inputs: mode selector, both Browse/Chan
 
 ## 7. Architecture & Code Structure
 
-The project uses the standard `src/` layout. Dependencies point one way: `gui` → `crypto`/`strength`/`platform`; `crypto` imports nothing from Seal's UI, so it can be tested without a display and reused by the command-line tool.
+The project uses the standard `src/` layout. Dependencies point one way: `cli` → `gui` (only when opening the app) and `cli`/`gui` → `crypto`/`paths`/`strength`/`platform`; `crypto` imports nothing from Seal's UI, so it can be tested without a display and reused by the command-line tool.
 
 ```
 seal/
-├── pyproject.toml          # metadata, dependencies, `seal` command, pytest/ruff/mypy config
+├── pyproject.toml          # metadata, dependencies, `seal`/`seal-gui` commands, pytest/ruff/mypy config
 ├── README.md
 ├── CHANGELOG.md
 ├── LICENSE                 # MIT
@@ -157,20 +158,28 @@ seal/
 │   ├── spec.md             # this document
 │   └── roadmap.md          # to-do checklist
 ├── packaging/
-│   └── launcher.py         # PyInstaller entry script (icons, .spec, Info.plist go here too)
+│   ├── seal.spec           # PyInstaller build (icon, macOS Info.plist / file type)
+│   ├── launcher.py         # PyInstaller entry script
+│   ├── make_icons.py       # draws the icon and writes every format
+│   ├── icons/              # Seal.icns, 1024 px seal.png
+│   └── linux/              # .desktop entry, MIME type, install.sh
 ├── src/seal/
 │   ├── __init__.py         # __version__ (single source of the version number)
-│   ├── __main__.py         # `python -m seal [file]`
+│   ├── __main__.py         # `python -m seal ...`, same as the `seal` command
+│   ├── cli.py              # `seal encrypt|decrypt ...`; opens the GUI when there is no command
 │   ├── crypto.py           # file format + encrypt/decrypt + shared input checks; no UI imports
+│   ├── paths.py            # output file naming (shared by CLI and GUI)
 │   ├── strength.py         # password strength estimate
-│   ├── platform.py         # OS-specific code (reveal in Finder/Explorer, later file associations)
+│   ├── platform.py         # OS-specific code (reveal in Finder/Explorer)
+│   ├── assets/             # icon.png, icon.ico (window icon)
 │   └── gui/
 │       ├── __init__.py
-│       ├── app.py          # SealApp: widgets and wiring only
-│       └── logic.py        # Mode enum, output names, mode detection, input validation
+│       ├── app.py          # SealApp: widgets and wiring only (incl. drag and drop, macOS open-file)
+│       └── logic.py        # Mode enum, mode detection, input validation, dropped-file rules
 └── tests/
     ├── test_crypto.py
     ├── test_strength.py
+    ├── test_cli.py
     └── test_gui_logic.py
 ```
 
@@ -263,6 +272,6 @@ def decrypt_file(in_path: Path, out_path: Path, password: str,
 *   Use type hints throughout.
 *   End with PyInstaller instructions, e.g.:
     ```
-    pyinstaller --noconfirm --windowed --name Seal --collect-data customtkinter packaging/launcher.py
+    pyinstaller --noconfirm packaging/seal.spec
     ```
     and note that macOS builds need code signing/notarization to open without Gatekeeper warnings, and Windows builds may trigger SmartScreen until signed.

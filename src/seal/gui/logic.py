@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
 
 from seal import crypto
-
-EXTENSION = ".seal"
+from seal.paths import decrypted_name, encrypted_name
 
 
 class Mode(Enum):
@@ -25,14 +25,8 @@ class Mode(Enum):
 
 
 def suggest_output(in_path: Path, mode: Mode) -> Path:
-    """report.pdf -> report.pdf.seal; report.pdf.seal -> report.pdf;
-    anything else being decrypted -> <name>.decrypted."""
-    if mode is Mode.ENCRYPT:
-        return in_path.with_name(in_path.name + EXTENSION)
-    name = in_path.name
-    if name.lower().endswith(EXTENSION) and len(name) > len(EXTENSION):
-        return in_path.with_name(name[: -len(EXTENSION)])
-    return in_path.with_name(name + ".decrypted")
+    """Default output path for the selected file and mode (see seal.paths)."""
+    return encrypted_name(in_path) if mode is Mode.ENCRYPT else decrypted_name(in_path)
 
 
 def mode_for_file(path: Path) -> Mode:
@@ -76,3 +70,26 @@ def validate_job(
     except crypto.SealError as exc:
         return str(exc)
     return None
+
+
+ONE_FILE_ONLY = (
+    "Drop one file at a time. Folders and several files are planned for a later version."
+)
+
+
+def pick_dropped_file(paths: Sequence[str]) -> tuple[Path | None, str | None]:
+    """Choose the file from a drop or an "open with" request.
+
+    Returns (path, None) for a single usable file, or (None, message) explaining
+    why the drop can't be used.
+    """
+    if not paths:
+        return None, None
+    if len(paths) > 1:
+        return None, ONE_FILE_ONLY
+    path = Path(paths[0])
+    if path.is_dir():
+        return None, ONE_FILE_ONLY
+    if not path.is_file():
+        return None, "That file can't be opened."
+    return path, None

@@ -1,6 +1,6 @@
-"""`python -m seal [file]` starts the Seal app."""
+"""`python -m seal ...`: same as the `seal` command (see seal.cli)."""
 
-from seal.gui.app import main
+from seal.cli import entry_point
 
 if __name__ == "__main__":
-    main()
+    entry_point()

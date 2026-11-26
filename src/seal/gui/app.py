@@ -11,17 +11,20 @@ import contextlib
 import sys
 import threading
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+from tkinterdnd2 import COPY, DND_FILES, TkinterDnD
 
 from seal import crypto, strength
 from seal.gui.logic import (
     Mode,
     initial_file_from_argv,
     mode_for_file,
+    pick_dropped_file,
     suggest_output,
     validate_job,
 )
@@ -37,7 +40,10 @@ STRENGTH_COLORS = {
 }
 
 
-class SealApp(ctk.CTk):
+class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
+    # DnDWrapper adds drop_target_register/dnd_bind to the window itself
+    # (tkinterdnd2 only adds them to child widgets automatically).
+
     def __init__(self, initial_file: Path | None = None) -> None:
         super().__init__()
         self.title("Seal")
@@ -64,6 +70,13 @@ class SealApp(ctk.CTk):
         self._build_ui()
         self._set_mode(Mode.ENCRYPT)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._set_window_icon()
+        if self._enable_drag_and_drop():
+            self.drop_hint.grid()
+        if sys.platform == "darwin":
+            # Double-clicking a .seal file (or "Open With" in Finder) sends an
+            # Apple Event instead of a command-line argument.
+            self.createcommand("::tk::mac::OpenDocument", self._on_open_document)
         if initial_file is not None:
             self._select_input(initial_file)
 
@@ -108,6 +121,15 @@ class SealApp(ctk.CTk):
             files, text="Change…", width=90, command=self._choose_output
         )
         self.change_button.grid(row=1, column=2, padx=(8, 0))
+
+        self.drop_hint = ctk.CTkLabel(
+            files,
+            text="Tip: you can also drop a file onto this window.",
+            text_color="gray",
+            font=ctk.CTkFont(size=12),
+        )
+        self.drop_hint.grid(row=2, column=1, sticky="w")
+        self.drop_hint.grid_remove()  # shown only if drag and drop is available
 
         # Passwords ---------------------------------------------------------
         pw = ctk.CTkFrame(self, fg_color="transparent")
@@ -197,6 +219,56 @@ class SealApp(ctk.CTk):
             self._set_output(suggest_output(Path(self.input_var.get()), mode))
         self._update_strength()
         self._update_action_state()
+
+    # ------------------------------------------- window setup / OS hooks --
+
+    def _set_window_icon(self) -> None:
+        # On macOS the Dock icon comes from the app bundle (packaging/); this
+        # covers running from source and the Windows/Linux title bar.
+        assets = resources.files("seal") / "assets"
+        try:
+            if sys.platform == "win32":
+                # iconbitmap also stops CustomTkinter replacing the icon with its own.
+                with resources.as_file(assets / "icon.ico") as ico:
+                    self.iconbitmap(str(ico))
+            else:
+                with resources.as_file(assets / "icon.png") as png:
+                    self._icon_image = tk.PhotoImage(file=str(png))  # keep a reference
+                self.iconphoto(True, self._icon_image)
+        except (OSError, tk.TclError):
+            pass  # a missing icon is cosmetic; never fail startup over it
+
+    def _enable_drag_and_drop(self) -> bool:
+        """Accept files dropped anywhere on the window, if tkdnd can load."""
+        try:
+            TkinterDnD.require(self)
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self._on_drop)
+        except (RuntimeError, tk.TclError):
+            return False  # e.g. no tkdnd build for this platform: Browse still works
+        return True
+
+    def _on_drop(self, event: object) -> str:
+        data = getattr(event, "data", "")
+        # tkdnd sends a Tcl list: paths with spaces arrive wrapped in {braces}.
+        self._open_paths(self.tk.splitlist(data) if data else ())
+        return str(COPY)
+
+    def _on_open_document(self, *paths: str) -> None:
+        self._open_paths(paths)
+
+    def _open_paths(self, paths: Sequence[str]) -> None:
+        """Handle files from drag and drop or the OS ("Open With", double-click)."""
+        if self.busy:
+            self._set_status("Seal is busy. Wait for the current operation to finish.", "error")
+            return
+        path, message = pick_dropped_file(paths)
+        if path is not None:
+            self._select_input(path)
+        elif message is not None:
+            self._set_status(message, "error")
+
+    # ---------------------------------------------------------- selection --
 
     def _select_input(self, path: Path) -> None:
         """Select a file and switch to the mode that fits its content."""

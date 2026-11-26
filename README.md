@@ -23,7 +23,20 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 3. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
 4. When it's done, **Show in Finder** (or Explorer) takes you to the result.
 
-You can also start Seal with a file already selected: `seal path/to/file` (or `python -m seal path/to/file`).
+You can also drop a file onto the window, or start Seal with a file already selected: `seal path/to/file`.
+
+## Command line
+
+The same encryption works from the terminal and in scripts:
+
+```sh
+seal encrypt report.pdf                 # asks for the password twice, writes report.pdf.seal
+seal decrypt report.pdf.seal            # writes report.pdf
+seal decrypt backup.seal -o ~/restore/backup.tar --force
+echo "$PASSWORD" | seal encrypt data.csv --password-stdin --quiet
+```
+
+The password is never accepted as an argument (other users could see it in the process list). Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or damaged file, `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
 
 Good to know:
 - **The original file is not deleted** after encrypting. Delete it yourself if you need to; secure deletion is unreliable on SSDs.
@@ -52,12 +65,14 @@ Project layout:
 | Path | What's there |
 |------|--------------|
 | `src/seal/crypto.py` | File format, encrypt/decrypt and shared input checks. No UI imports. |
+| `src/seal/cli.py` | `seal encrypt` / `seal decrypt`; opens the app when given no command. |
+| `src/seal/paths.py` | Output file naming, shared by the command line and the app. |
 | `src/seal/strength.py` | Password strength estimate. |
 | `src/seal/platform.py` | OS-specific code (reveal in Finder/Explorer). |
 | `src/seal/gui/logic.py` | GUI decisions that can be tested without a window. |
 | `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |
 | `tests/` | pytest suites, one per module. |
-| `packaging/` | PyInstaller entry script (icons and build config go here too). |
+| `packaging/` | PyInstaller build (`seal.spec`), icons and their generator, Linux desktop files. |
 | `docs/` | [Specification](docs/spec.md) and [roadmap](docs/roadmap.md). |
 
 The version number lives only in `src/seal/__init__.py`. Record changes in `CHANGELOG.md`.
@@ -65,10 +80,10 @@ The version number lives only in `src/seal/__init__.py`. Record changes in `CHAN
 ### Building a standalone app
 
 ```sh
-.venv/bin/pyinstaller --noconfirm --windowed --name Seal --collect-data customtkinter packaging/launcher.py
+.venv/bin/pyinstaller --noconfirm packaging/seal.spec
 ```
 
-The app appears in `dist/`. It needs no Python or OpenSSL on the target machine. Build on each OS you want to ship to. Unsigned builds trigger Gatekeeper warnings on macOS (sign and notarize to avoid them) and may trigger SmartScreen on Windows.
+The app appears in `dist/` (`Seal.app` on macOS). On macOS it registers the `.seal` file type, so double-clicking a `.seal` file opens Seal; replace the `com.example` identifiers in `packaging/seal.spec` before distributing. On Linux, run `packaging/linux/install.sh` to add Seal to the app menu and register `.seal` files. To change the icon, edit and run `packaging/make_icons.py`. It needs no Python or OpenSSL on the target machine. Build on each OS you want to ship to. Unsigned builds trigger Gatekeeper warnings on macOS (sign and notarize to avoid them) and may trigger SmartScreen on Windows.
 
 ## License
 

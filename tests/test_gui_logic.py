@@ -6,9 +6,11 @@ import pytest
 
 from seal import crypto
 from seal.gui.logic import (
+    ONE_FILE_ONLY,
     Mode,
     initial_file_from_argv,
     mode_for_file,
+    pick_dropped_file,
     suggest_output,
     validate_job,
 )
@@ -133,3 +135,26 @@ def test_path_errors(tmp_path: Path, plain_file: Path, case: str, message: str) 
     }[case]
     error = validate_job(Mode.ENCRYPT, in_path, out_path, PASSWORD, PASSWORD)
     assert error is not None and message in error
+
+
+# -------------------------------------------------------- pick_dropped_file --
+
+
+def test_pick_dropped_single_file(plain_file: Path) -> None:
+    assert pick_dropped_file([str(plain_file)]) == (plain_file, None)
+
+
+def test_pick_dropped_nothing() -> None:
+    assert pick_dropped_file([]) == (None, None)
+
+
+def test_pick_dropped_rejects_several_files_and_folders(plain_file: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other.txt"
+    other.write_text("x")
+    assert pick_dropped_file([str(plain_file), str(other)]) == (None, ONE_FILE_ONLY)
+    assert pick_dropped_file([str(tmp_path)]) == (None, ONE_FILE_ONLY)
+
+
+def test_pick_dropped_missing_file(tmp_path: Path) -> None:
+    path, message = pick_dropped_file([str(tmp_path / "gone.txt")])
+    assert path is None and message is not None
