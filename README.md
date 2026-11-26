@@ -96,7 +96,7 @@ Project layout:
 | `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |
 | `tests/` | pytest suites, one per module; `fixtures/` holds version 1 files that must keep decrypting. |
 | `packaging/` | PyInstaller build (`seal.spec`), icons and their generator, Linux desktop files. |
-| `docs/` | [Specification](docs/spec.md) and [roadmap](docs/roadmap.md). |
+| `docs/` | [Specification](docs/spec.md). |
 
 The version number lives only in `src/seal/__init__.py`. Record changes in `CHANGELOG.md`.
 

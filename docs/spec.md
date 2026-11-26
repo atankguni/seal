@@ -194,8 +194,7 @@ seal/
 ├── CHANGELOG.md
 ├── LICENSE                 # MIT
 ├── docs/
-│   ├── spec.md             # this document
-│   └── roadmap.md          # to-do checklist
+│   └── spec.md             # this document
 ├── packaging/
 │   ├── seal.spec           # PyInstaller build (icon, macOS Info.plist / file type)
 │   ├── launcher.py         # PyInstaller entry script
