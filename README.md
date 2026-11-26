@@ -4,6 +4,8 @@ Simple, secure, and lightweight desktop file encryption.
 
 Seal encrypts a file or folder with a password and saves it as one `.seal` file. Decrypting gives the original back, with its original name. It uses AES-256-GCM (authenticated encryption) with a key derived from your password by Argon2id, so a wrong password, a modified file or a cut-off file is always detected, and nothing is written when it is.
 
+![Seal overview](docs/screenshots/Screenshot-1795704349.png)
+
 ## Install and run
 
 Requires Python 3.10+ **with Tk support**.
