@@ -194,6 +194,11 @@ seal/
 ├── CHANGELOG.md
 ├── LICENSE                 # MIT
 ├── docs/
+│   ├── README.md           # index of the docs
+│   ├── user-guide.md       # using the app and the command line
+│   ├── security.md         # what Seal protects and doesn't, how it works
+│   ├── development.md      # code layout, safety rules, tests, common changes
+│   ├── building.md         # building the app, signing, release checklist
 │   └── spec.md             # this document
 ├── packaging/
 │   ├── seal.spec           # PyInstaller build (icon, macOS Info.plist / file type)

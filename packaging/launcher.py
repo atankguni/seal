@@ -1,10 +1,10 @@
 """PyInstaller entry script.
 
 PyInstaller needs a plain script rather than a package's __main__.py, which it
-would run without its package context. Build from the project root with:
+would run without its package context. It is used by packaging/seal.spec;
+build from the project root with:
 
-    pyinstaller --noconfirm --windowed --name Seal \
-        --collect-data customtkinter packaging/launcher.py
+    pyinstaller --noconfirm packaging/seal.spec
 """
 
 from seal.gui.app import main

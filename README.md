@@ -6,6 +6,8 @@ Seal encrypts a file or folder with a password and saves it as one `.seal` file.
 
 ![Seal overview](docs/screenshots/Screenshot-1795704349.png)
 
+**Documentation:** [user guide](docs/user-guide.md) · [security notes](docs/security.md) · [all docs](docs/README.md)
+
 ## Install and run
 
 Requires Python 3.10+ **with Tk support**.
@@ -98,7 +100,7 @@ Project layout:
 | `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |
 | `tests/` | pytest suites, one per module; `fixtures/` holds version 1 files that must keep decrypting. |
 | `packaging/` | PyInstaller build (`seal.spec`), icons and their generator, Linux desktop files. |
-| `docs/` | [Specification](docs/spec.md). |
+| `docs/` | [User guide](docs/user-guide.md), [security notes](docs/security.md), [development](docs/development.md), [building and releasing](docs/building.md), [specification](docs/spec.md). |
 
 The version number lives only in `src/seal/__init__.py`. Record changes in `CHANGELOG.md`.
 
