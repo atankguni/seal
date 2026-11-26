@@ -7,24 +7,25 @@ main thread with self.after(0, ...), and only the main thread updates the UI.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from seal import crypto, strength
-from seal.logic import (
-    DECRYPT,
-    ENCRYPT,
+from seal.gui.logic import (
+    Mode,
     initial_file_from_argv,
     mode_for_file,
-    reveal_in_file_manager,
-    reveal_label,
     suggest_output,
+    validate_job,
 )
+from seal.platform import reveal_in_file_manager, reveal_label
 
 ERROR_COLOR = ("#c0392b", "#ff6b6b")
 SUCCESS_COLOR = ("#1e8449", "#58d68d")
@@ -43,7 +44,7 @@ class SealApp(ctk.CTk):
         self.minsize(480, 460)
         self.geometry("520x520")
 
-        self.mode = ENCRYPT
+        self.mode = Mode.ENCRYPT
         self.busy = False
         self.closing = False
         self.passwords_visible = False
@@ -61,7 +62,7 @@ class SealApp(ctk.CTk):
             var.trace_add("write", lambda *_: self._update_action_state())
 
         self._build_ui()
-        self._on_mode_change(ENCRYPT)
+        self._set_mode(Mode.ENCRYPT)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if initial_file is not None:
             self._select_input(initial_file)
@@ -80,9 +81,11 @@ class SealApp(ctk.CTk):
         )
 
         self.mode_selector = ctk.CTkSegmentedButton(
-            self, values=[ENCRYPT, DECRYPT], command=self._on_mode_change
+            self,
+            values=[m.label for m in Mode],
+            command=lambda label: self._set_mode(Mode.from_label(label)),
         )
-        self.mode_selector.set(ENCRYPT)
+        self.mode_selector.set(Mode.ENCRYPT.label)
         self.mode_selector.grid(row=2, column=0, pady=(0, 12), sticky="ew", **pad)
 
         # File pickers ------------------------------------------------------
@@ -93,13 +96,17 @@ class SealApp(ctk.CTk):
         ctk.CTkLabel(files, text="File").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.input_entry = ctk.CTkEntry(files, textvariable=self.input_var, state="readonly")
         self.input_entry.grid(row=0, column=1, sticky="ew", pady=4)
-        self.browse_button = ctk.CTkButton(files, text="Browse…", width=90, command=self._browse_input)
+        self.browse_button = ctk.CTkButton(
+            files, text="Browse…", width=90, command=self._browse_input
+        )
         self.browse_button.grid(row=0, column=2, padx=(8, 0))
 
         ctk.CTkLabel(files, text="Save as").grid(row=1, column=0, sticky="w", padx=(0, 8))
         self.output_entry = ctk.CTkEntry(files, textvariable=self.output_var, state="readonly")
         self.output_entry.grid(row=1, column=1, sticky="ew", pady=4)
-        self.change_button = ctk.CTkButton(files, text="Change…", width=90, command=self._choose_output)
+        self.change_button = ctk.CTkButton(
+            files, text="Change…", width=90, command=self._choose_output
+        )
         self.change_button.grid(row=1, column=2, padx=(8, 0))
 
         # Passwords ---------------------------------------------------------
@@ -112,8 +119,13 @@ class SealApp(ctk.CTk):
         self.password_entry = ctk.CTkEntry(pw, show="•", placeholder_text="Password")
         self.password_entry.grid(row=0, column=0, sticky="ew", pady=4)
         self.toggle_button = ctk.CTkButton(
-            pw, text="Show", width=60, fg_color="transparent", border_width=1,
-            text_color=("gray10", "gray90"), command=self._toggle_password_visibility,
+            pw,
+            text="Show",
+            width=60,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray10", "gray90"),
+            command=self._toggle_password_visibility,
         )
         self.toggle_button.grid(row=0, column=1, padx=(8, 0))
 
@@ -137,7 +149,10 @@ class SealApp(ctk.CTk):
 
         # Action ------------------------------------------------------------
         self.action_button = ctk.CTkButton(
-            self, text=ENCRYPT, height=38, font=ctk.CTkFont(size=15, weight="bold"),
+            self,
+            text=Mode.ENCRYPT.label,
+            height=38,
+            font=ctk.CTkFont(size=15, weight="bold"),
             command=self._on_action,
         )
         self.action_button.grid(row=5, column=0, sticky="ew", pady=(14, 8), **pad)
@@ -152,19 +167,24 @@ class SealApp(ctk.CTk):
         self.default_text_color = self.status_label.cget("text_color")
 
         self.reveal_button = ctk.CTkButton(
-            self, text=reveal_label(), width=140, fg_color="transparent", border_width=1,
-            text_color=("gray10", "gray90"), command=self._reveal_output,
+            self,
+            text=reveal_label(),
+            width=140,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray10", "gray90"),
+            command=self._reveal_output,
         )
         self.reveal_button.grid(row=8, column=0, pady=(0, 16))
         self.reveal_button.grid_remove()
 
     # -------------------------------------------------------------- state --
 
-    def _on_mode_change(self, mode: str) -> None:
+    def _set_mode(self, mode: Mode) -> None:
         self.mode = mode
         self._set_status("")
         self._hide_reveal()
-        if mode == ENCRYPT:
+        if mode is Mode.ENCRYPT:
             self.confirm_entry.grid()
             self.strength_label.grid()
             self.hint_label.grid()
@@ -182,11 +202,11 @@ class SealApp(ctk.CTk):
         """Select a file and switch to the mode that fits its content."""
         self.input_var.set(str(path))
         detected = mode_for_file(path)
-        switched = detected != self.mode
+        switched = detected is not self.mode
         if switched:
-            self.mode_selector.set(detected)
-        self._on_mode_change(detected)  # also suggests the output path
-        if switched and detected == DECRYPT:
+            self.mode_selector.set(detected.label)  # does not fire the command
+        self._set_mode(detected)  # also suggests the output path
+        if switched and detected is Mode.DECRYPT:
             self._set_status("Seal file detected: switched to Decrypt.")
         elif switched:
             self._set_status("Not a Seal file: switched to Encrypt.")
@@ -208,9 +228,9 @@ class SealApp(ctk.CTk):
             self.input_var.get()
             and self.output_var.get()
             and self.password_entry.get()
-            and (self.mode == DECRYPT or self.confirm_entry.get())
+            and (self.mode is Mode.DECRYPT or self.confirm_entry.get())
         )
-        self.action_button.configure(text=self.mode, state="normal" if ready else "disabled")
+        self.action_button.configure(text=self.mode.label, state="normal" if ready else "disabled")
 
     def _on_password_typed(self) -> None:
         self._update_strength()
@@ -218,7 +238,7 @@ class SealApp(ctk.CTk):
 
     def _update_strength(self) -> None:
         password = self.password_entry.get()
-        if self.mode != ENCRYPT or not password:
+        if self.mode is not Mode.ENCRYPT or not password:
             self.strength_label.configure(text="")
             return
         result = strength.estimate(password)
@@ -255,8 +275,12 @@ class SealApp(ctk.CTk):
         self.busy = busy
         state = "disabled" if busy else "normal"
         for widget in (
-            self.mode_selector, self.browse_button, self.change_button,
-            self.password_entry, self.confirm_entry, self.toggle_button,
+            self.mode_selector,
+            self.browse_button,
+            self.change_button,
+            self.password_entry,
+            self.confirm_entry,
+            self.toggle_button,
         ):
             widget.configure(state=state)
         if busy:
@@ -312,42 +336,33 @@ class SealApp(ctk.CTk):
         out_path = Path(self.output_var.get())
         password = self.password_entry.get()
 
-        def fail(message: str) -> None:
-            self._set_status(message, "error")
+        error = validate_job(self.mode, in_path, out_path, password, self.confirm_entry.get())
+        if error is not None:
+            self._set_status(error, "error")
+            return None
 
-        if not in_path.exists():
-            return fail("The input file does not exist.")
-        if not in_path.is_file():
-            return fail("The input must be a file, not a folder.")
-        if out_path.is_dir():
-            return fail("The output path is a folder. Choose a file name.")
-        if not out_path.parent.is_dir():
-            return fail("The output folder does not exist.")
-        if in_path.resolve() == out_path.resolve():
-            return fail("The output file must be different from the input file.")
-
-        if self.mode == ENCRYPT:
-            if len(password) < crypto.MIN_PASSWORD_LENGTH:
-                return fail(f"The password must be at least {crypto.MIN_PASSWORD_LENGTH} characters long.")
-            if password != self.confirm_entry.get():
-                return fail("The passwords do not match.")
-            if crypto.is_seal_file(in_path) and not messagebox.askyesno(
+        if (
+            self.mode is Mode.ENCRYPT
+            and crypto.is_seal_file(in_path)
+            and not messagebox.askyesno(
                 "Already encrypted",
                 "This file already appears to be encrypted with Seal. Encrypt it again?",
                 parent=self,
-            ):
-                return None
-        elif not crypto.is_seal_file(in_path):
-            return fail("This is not a Seal file.")
+            )
+        ):
+            return None
 
-        if out_path.exists() and out_path != self.dialog_confirmed_output:
-            if not messagebox.askyesno(
+        if (
+            out_path.exists()
+            and out_path != self.dialog_confirmed_output
+            and not messagebox.askyesno(
                 "Replace file?",
                 f'"{out_path.name}" already exists. Replace it?\n\n'
                 "If the operation fails or is cancelled, the existing file is left unchanged.",
                 parent=self,
-            ):
-                return None
+            )
+        ):
+            return None
         return in_path, out_path, password
 
     def _on_action(self) -> None:
@@ -362,7 +377,7 @@ class SealApp(ctk.CTk):
         in_path, out_path, password = job
         mode = self.mode
         self._hide_reveal()
-        self._set_status("Deriving key…" if mode == ENCRYPT else "Checking password…")
+        self._set_status("Deriving key…" if mode is Mode.ENCRYPT else "Checking password…")
         self.cancel_event = threading.Event()
         self._set_busy(True)
         self.worker = threading.Thread(
@@ -382,7 +397,7 @@ class SealApp(ctk.CTk):
         self._update_action_state()
 
     def _worker(
-        self, mode: str, in_path: Path, out_path: Path, password: str, cancel: threading.Event
+        self, mode: Mode, in_path: Path, out_path: Path, password: str, cancel: threading.Event
     ) -> None:
         """Runs off the main thread. Must not touch any widget directly."""
         last_reported = -1
@@ -397,7 +412,7 @@ class SealApp(ctk.CTk):
                 self._schedule(self._on_progress, percent / 100)
 
         try:
-            if mode == ENCRYPT:
+            if mode is Mode.ENCRYPT:
                 crypto.encrypt_file(in_path, out_path, password, progress, cancel)
                 message = f"Encrypted to {out_path.name}. The original file was not deleted."
             else:
@@ -412,14 +427,12 @@ class SealApp(ctk.CTk):
             error, message = "unexpected", f"Unexpected error ({type(exc).__name__})."
         self._schedule(self._on_done, error, message, out_path)
 
-    def _schedule(self, callback, *args) -> None:  # type: ignore[no-untyped-def]
+    def _schedule(self, callback: Callable[..., object], *args: object) -> None:
         """Hand work to the Tk main loop; ignore it if the window is closing."""
         if self.closing:
             return
-        try:
+        with contextlib.suppress(RuntimeError, tk.TclError):
             self.after(0, callback, *args)
-        except (RuntimeError, tk.TclError):
-            pass
 
     def _on_progress(self, fraction: float) -> None:
         if not self.busy or self.cancel_event.is_set():
@@ -428,7 +441,7 @@ class SealApp(ctk.CTk):
             self.progress_determinate = True
             self.progress.stop()
             self.progress.configure(mode="determinate")
-            self._set_status("Encrypting…" if self.mode == ENCRYPT else "Decrypting…")
+            self._set_status("Encrypting…" if self.mode is Mode.ENCRYPT else "Decrypting…")
         self.progress.set(fraction)
 
     def _on_done(self, error: str | None, message: str, out_path: Path) -> None:

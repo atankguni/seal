@@ -151,7 +151,9 @@ def test_unsupported_version(tmp_path: Path) -> None:
         _decrypt_to(tmp_path, enc)
 
 
-def test_huge_kdf_params_rejected_before_kdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_huge_kdf_params_rejected_before_kdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     enc = _encrypt(tmp_path, b"data")
     blob = bytearray(enc.read_bytes())
     blob[6] = 30  # N = 2**30

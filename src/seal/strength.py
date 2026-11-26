@@ -43,7 +43,9 @@ COMMON = frozenset(
     """.split()
 )
 
-_LEET = str.maketrans({"@": "a", "4": "a", "0": "o", "1": "l", "!": "i", "3": "e", "$": "s", "5": "s", "7": "t"})
+_LEET = str.maketrans(
+    {"@": "a", "4": "a", "0": "o", "1": "l", "!": "i", "3": "e", "$": "s", "5": "s", "7": "t"}
+)
 _SEQUENCES = (
     "abcdefghijklmnopqrstuvwxyz",
     "0123456789",
@@ -90,7 +92,7 @@ def _effective_length(password: str) -> float:
     # Predictable characters count a quarter: "aaaaaaaa" or "12345678" is
     # barely stronger than its first character.
     length = 1.0 if password else 0.0
-    for prev, cur in zip(password, password[1:]):
+    for prev, cur in zip(password, password[1:], strict=False):
         length += 0.25 if _is_predictable_step(prev, cur) else 1.0
     return length
 

@@ -21,6 +21,7 @@ and the whole 36-byte header as associated data.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import secrets
@@ -29,10 +30,9 @@ import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -235,8 +235,8 @@ def _nonce(header: Header, index: int, last: bool) -> bytes:
 # --------------------------------------------------------------------------- #
 
 
-@contextmanager
-def _atomic_writer(out_path: Path) -> Iterator[BinaryIO]:
+@contextlib.contextmanager
+def _atomic_writer(out_path: Path) -> Iterator[IO[bytes]]:
     """Write to a hidden temp file next to out_path; move it into place only
     if the block finishes without an exception.
 
@@ -245,7 +245,9 @@ def _atomic_writer(out_path: Path) -> Iterator[BinaryIO]:
     anything goes wrong. Same directory -> os.replace is atomic and never
     crosses filesystems. The temp file is created with 0600 permissions.
     """
-    tmp = tempfile.NamedTemporaryFile(
+    # Not opened with `with` here: the path must outlive the file object so the
+    # except branch can delete it. The `with tmp:` below closes it.
+    tmp = tempfile.NamedTemporaryFile(  # noqa: SIM115
         dir=out_path.parent, prefix=".seal-", suffix=".tmp", delete=False
     )
     tmp_path = Path(tmp.name)
@@ -256,10 +258,8 @@ def _atomic_writer(out_path: Path) -> Iterator[BinaryIO]:
             os.fsync(tmp.fileno())
         os.replace(tmp_path, out_path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
 
 
@@ -276,7 +276,12 @@ def _friendly_os_error(exc: OSError) -> SealError:
     return SealError(f"File error: {reason}{where}.")
 
 
-def _check_paths(in_path: Path, out_path: Path) -> None:
+def check_paths(in_path: Path, out_path: Path) -> None:
+    """Raise SealError if this input/output pair can't be used.
+
+    Shared by encrypt_file/decrypt_file and the UI, so the rules live in one place.
+    """
+    in_path, out_path = Path(in_path), Path(out_path)
     if not in_path.exists():
         raise SealError("The input file does not exist.")
     if not in_path.is_file():
@@ -289,6 +294,14 @@ def _check_paths(in_path: Path, out_path: Path) -> None:
         raise SealError("The output file must be different from the input file.")
     if not out_path.parent.is_dir():
         raise SealError("The output folder does not exist.")
+
+
+def check_new_password(password: str) -> None:
+    """Raise WeakPasswordError if a password is too short to encrypt with."""
+    if len(unicodedata.normalize("NFC", password)) < MIN_PASSWORD_LENGTH:
+        raise WeakPasswordError(
+            f"The password must be at least {MIN_PASSWORD_LENGTH} characters long."
+        )
 
 
 def _report(progress: ProgressCallback | None, done: int, total: int) -> None:
@@ -321,11 +334,8 @@ def encrypt_file(
     with CancelledError; out_path is then not created or changed.
     """
     in_path, out_path = Path(in_path), Path(out_path)
-    if len(unicodedata.normalize("NFC", password)) < MIN_PASSWORD_LENGTH:
-        raise WeakPasswordError(
-            f"The password must be at least {MIN_PASSWORD_LENGTH} characters long."
-        )
-    _check_paths(in_path, out_path)
+    check_new_password(password)
+    check_paths(in_path, out_path)
 
     header = _new_header()
     header_bytes = header.pack()
@@ -382,7 +392,7 @@ def decrypt_file(
     in_path, out_path = Path(in_path), Path(out_path)
     if not password:
         raise SealError("Please enter the password.")
-    _check_paths(in_path, out_path)
+    check_paths(in_path, out_path)
 
     try:
         with open(in_path, "rb") as fin:

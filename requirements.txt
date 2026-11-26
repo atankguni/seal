@@ -1,2 +1,0 @@
-customtkinter>=5.2
-cryptography>=42

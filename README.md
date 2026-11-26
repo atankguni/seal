@@ -10,8 +10,8 @@ Requires Python 3.10+ **with Tk support**.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python main.py
+.venv/bin/pip install .
+.venv/bin/seal
 ```
 
 On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk@3.15` (match your Python version). On Debian/Ubuntu: `sudo apt install python3-tk`.
@@ -23,7 +23,7 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 3. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
 4. When it's done, **Show in Finder** (or Explorer) takes you to the result.
 
-You can also start Seal with a file already selected: `.venv/bin/python main.py path/to/file`.
+You can also start Seal with a file already selected: `seal path/to/file` (or `python -m seal path/to/file`).
 
 Good to know:
 - **The original file is not deleted** after encrypting. Delete it yourself if you need to; secure deletion is unreliable on SSDs.
@@ -33,21 +33,43 @@ Good to know:
 
 ## File format (version 1)
 
-A 36-byte header (`SEAL` magic, version, scrypt parameters, 16-byte salt, 7-byte nonce prefix, chunk size), followed by the file in 64 KiB chunks. Each chunk is encrypted with AES-256-GCM using a nonce of `prefix || chunk counter || final flag`, with the header as associated data. See `seal.md` §4 for the full specification.
+A 36-byte header (`SEAL` magic, version, scrypt parameters, 16-byte salt, 7-byte nonce prefix, chunk size), followed by the file in 64 KiB chunks. Each chunk is encrypted with AES-256-GCM using a nonce of `prefix || chunk counter || final flag`, with the header as associated data. See [docs/spec.md](docs/spec.md) §4 for the full specification.
 
 ## Development
 
+Install in editable mode with the development tools, then run the checks (all four must pass before merging):
+
 ```sh
-.venv/bin/pip install pytest pyinstaller
-.venv/bin/python -m pytest
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+.venv/bin/mypy
+.venv/bin/pytest
 ```
 
-`seal/crypto.py` contains the file format, `seal/logic.py` and `seal/strength.py` hold UI decisions that can be tested without a window, and `seal/app.py` is the CustomTkinter interface.
+Project layout:
+
+| Path | What's there |
+|------|--------------|
+| `src/seal/crypto.py` | File format, encrypt/decrypt and shared input checks. No UI imports. |
+| `src/seal/strength.py` | Password strength estimate. |
+| `src/seal/platform.py` | OS-specific code (reveal in Finder/Explorer). |
+| `src/seal/gui/logic.py` | GUI decisions that can be tested without a window. |
+| `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |
+| `tests/` | pytest suites, one per module. |
+| `packaging/` | PyInstaller entry script (icons and build config go here too). |
+| `docs/` | [Specification](docs/spec.md) and [roadmap](docs/roadmap.md). |
+
+The version number lives only in `src/seal/__init__.py`. Record changes in `CHANGELOG.md`.
 
 ### Building a standalone app
 
 ```sh
-.venv/bin/pyinstaller --noconfirm --windowed --name Seal --collect-data customtkinter main.py
+.venv/bin/pyinstaller --noconfirm --windowed --name Seal --collect-data customtkinter packaging/launcher.py
 ```
 
 The app appears in `dist/`. It needs no Python or OpenSSL on the target machine. Build on each OS you want to ship to. Unsigned builds trigger Gatekeeper warnings on macOS (sign and notarize to avoid them) and may trigger SmartScreen on Windows.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

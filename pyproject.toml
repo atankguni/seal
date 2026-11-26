@@ -1,0 +1,77 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "seal"  # rename (e.g. "seal-crypt") before publishing to PyPI: "seal" is taken there
+dynamic = ["version"]
+description = "Simple, secure, and lightweight desktop file encryption."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "customtkinter>=5.2",
+    "cryptography>=42",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Security :: Cryptography",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pyinstaller>=6",
+]
+
+[project.gui-scripts]
+seal = "seal.gui.app:main"
+
+[tool.hatch.version]
+path = "src/seal/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/seal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = ["*.md"]  # don't reformat code examples in docs
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "UP",      # modern syntax for the target Python
+    "B",       # likely bugs
+    "SIM",     # simplifications
+    "S",       # security (bandit)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]  # pytest asserts; test passwords are fixtures
+"src/seal/strength.py" = ["SIM905"]  # a word list reads better as one string
+"src/seal/platform.py" = ["S603", "S607"]  # fixed commands, no shell, path passed as one argument
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src", "tests"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["customtkinter", "customtkinter.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["seal.gui.app"]
+disallow_subclassing_any = false  # customtkinter ships no type hints, so CTk is Any

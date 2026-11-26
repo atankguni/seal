@@ -1,0 +1,1 @@
+"""Seal desktop interface (CustomTkinter)."""
