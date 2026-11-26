@@ -21,13 +21,15 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
-from seal import __version__, crypto, strength
+from seal import __version__, crypto, strength, trash
 from seal.paths import encrypted_name, random_name
+from seal.platform import trash_name
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2  # argparse's own convention for bad arguments
 EXIT_AUTH_FAILED = 3  # wrong password, or the file was damaged or modified
+EXIT_ORIGINAL_KEPT = 4  # encrypted fine, but --trash-original didn't move the original
 EXIT_INTERRUPTED = 130  # Ctrl-C, as shells report it
 
 COMMANDS = ("encrypt", "decrypt", "verify", "rekey", "info")
@@ -37,13 +39,18 @@ class CliError(Exception):
     """A user-facing error that ends the command with EXIT_ERROR."""
 
 
+class OriginalKeptError(Exception):
+    """Encryption succeeded but the original wasn't moved (EXIT_ORIGINAL_KEPT)."""
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="seal",
         description="Encrypt and decrypt files with a password (AES-256-GCM).",
         epilog="Run `seal` with no command to open the app. "
         f"Exit codes: {EXIT_OK} ok, {EXIT_ERROR} error, {EXIT_USAGE} bad arguments, "
-        f"{EXIT_AUTH_FAILED} wrong password or damaged file.",
+        f"{EXIT_AUTH_FAILED} wrong password or damaged file, "
+        f"{EXIT_ORIGINAL_KEPT} encrypted but the original was kept (--trash-original).",
     )
     parser.add_argument("--version", action="version", version=f"seal {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -61,6 +68,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--hide-name",
         action="store_true",
         help="save under a random name next to PATH, so the name reveals nothing",
+    )
+    enc.add_argument(
+        "--trash-original",
+        action="store_true",
+        help=f"after encrypting, check the new file and move PATH to the {trash_name()} "
+        "(not secure deletion)",
     )
 
     dec = sub.add_parser(
@@ -225,6 +238,7 @@ def _encrypt(args: argparse.Namespace) -> None:
     # Ask for the password only after the cheap checks, so a typo in the
     # file name doesn't cost the user a password prompt.
     password = _get_password(args, encrypting=True)
+    before = trash.snapshot(in_path) if args.trash_original else None
     result = crypto.encrypt_file(
         in_path,
         out_path,
@@ -233,11 +247,31 @@ def _encrypt(args: argparse.Namespace) -> None:
         progress=_progress_printer("Encrypting", args),
     )
     what = "folder" if result.kind is crypto.Kind.FOLDER else "file"
-    _say(f"Encrypted to {result.path}. The original {what} was not deleted.", args)
     if result.skipped:
         _say(f"Skipped {result.skipped} symbolic link(s) or special file(s).", args)
     if args.keyfile:
         _say("Keep the keyfile safe: it's needed to decrypt.", args)
+    if before is None:
+        _say(f"Encrypted to {result.path}. The original {what} was not deleted.", args)
+        return
+    try:
+        trash.trash_original(
+            in_path,
+            result.path,
+            password,
+            before,
+            keyfile=args.keyfile,
+            progress=_progress_printer("Checking", args),
+        )
+    except trash.OriginalKept as exc:
+        raise OriginalKeptError(
+            f"Encrypted to {result.path}, but the original {what} was kept: {exc}."
+        ) from None
+    _say(
+        f"Encrypted to {result.path}. The original {what} was checked against it and "
+        f"moved to the {trash_name()}.",
+        args,
+    )
 
 
 def _decrypt(args: argparse.Namespace) -> None:
@@ -358,6 +392,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except crypto.AuthenticationError as exc:
         print(f"seal: {exc}", file=sys.stderr)
         return EXIT_AUTH_FAILED
+    except OriginalKeptError as exc:
+        print(f"seal: {exc}", file=sys.stderr)
+        return EXIT_ORIGINAL_KEPT
     except (crypto.SealError, CliError) as exc:
         print(f"seal: {exc}", file=sys.stderr)
         return EXIT_ERROR

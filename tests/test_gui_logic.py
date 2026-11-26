@@ -243,3 +243,17 @@ def test_keyfile_inside_folder_reported(tmp_path: Path) -> None:
 def test_weak_password_is_not_blocked(plain_file: Path) -> None:
     out = plain_file.with_suffix(".seal")
     assert validate_job(Mode.ENCRYPT, plain_file, out, "abc", "abc") is None
+
+
+def test_trash_messages(tmp_path: Path, plain_file: Path) -> None:
+    from seal.gui.logic import describe_kept, trash_confirmation
+
+    result = crypto.Result(tmp_path / "doc.txt.seal", crypto.Kind.FILE)
+    assert describe_result(Mode.ENCRYPT, result, trashed=True).endswith(
+        "The original file was moved to the Trash."
+    ) or describe_result(Mode.ENCRYPT, result, trashed=True).endswith("Recycle Bin.")
+    assert describe_kept(result, "it changed") == (
+        "Encrypted to doc.txt.seal, but the original file was kept: it changed."
+    )
+    text = trash_confirmation(plain_file)
+    assert '"doc.txt"' in text and "remember the password" in text

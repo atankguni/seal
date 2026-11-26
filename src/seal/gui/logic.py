@@ -8,6 +8,7 @@ from pathlib import Path
 
 from seal import crypto
 from seal.paths import encrypted_name, random_name, unique_path
+from seal.platform import trash_name
 
 
 class Mode(Enum):
@@ -124,14 +125,34 @@ def validate_job(
     return None
 
 
-def describe_result(mode: Mode, result: crypto.Result) -> str:
+def describe_result(mode: Mode, result: crypto.Result, trashed: bool = False) -> str:
     folder = result.kind is crypto.Kind.FOLDER
     if mode is Mode.ENCRYPT:
         what = "folder" if folder else "file"
-        message = f"Encrypted to {result.path.name}. The original {what} was not deleted."
+        fate = f"was moved to the {trash_name()}" if trashed else "was not deleted"
+        message = f"Encrypted to {result.path.name}. The original {what} {fate}."
     else:
         message = f"Decrypted {'folder' if folder else 'to'} {result.path.name}."
     if result.skipped:
         items = "item was" if result.skipped == 1 else "items were"
         message += f" {result.skipped} {items} skipped (links or special files)."
     return message
+
+
+def trash_confirmation(in_path: Path) -> str:
+    """Asked once before an encrypt that will move the original to the Trash."""
+    what = "folder" if in_path.is_dir() else "file"
+    return (
+        f"After encrypting, Seal will check the encrypted file and then move the original "
+        f'{what} "{in_path.name}" to the {trash_name()}.\n\n'
+        "Make sure you remember the password"
+        " (and keep the keyfile, if you use one): without them the encrypted file can't "
+        "be opened.\n\n"
+        f"The {trash_name()} is not secure deletion: empty it when you're sure."
+    )
+
+
+def describe_kept(result: crypto.Result, reason: str) -> str:
+    """Encryption worked, but the original couldn't be moved to the Trash."""
+    what = "folder" if result.kind is crypto.Kind.FOLDER else "file"
+    return f"Encrypted to {result.path.name}, but the original {what} was kept: {reason}."

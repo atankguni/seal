@@ -14,6 +14,7 @@ dependencies = [
     "customtkinter>=5.2",
     "cryptography>=42",
     "tkinterdnd2>=0.4",  # drag and drop; Seal still runs if tkdnd can't load
+    "send2trash>=1.8; sys_platform != 'darwin'",  # Trash on Windows/Linux; macOS uses its own API
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -74,7 +75,7 @@ files = ["src", "tests"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["customtkinter", "customtkinter.*", "tkinterdnd2", "tkinterdnd2.*"]
+module = ["customtkinter", "customtkinter.*", "tkinterdnd2", "tkinterdnd2.*", "send2trash"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

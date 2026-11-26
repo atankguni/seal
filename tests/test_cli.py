@@ -331,3 +331,34 @@ def test_keyfile_inside_folder_refused(
     assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
     assert "inside the folder" in capsys.readouterr().err
     assert not (tmp_path / "Project.seal").exists()
+
+
+# ------------------------------------------------------------ --trash-original --
+
+
+def test_trash_original(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seal import trash
+
+    moved: list[Path] = []
+    monkeypatch.setattr(trash, "move_to_trash", moved.append)
+    args = ["encrypt", str(doc), "--trash-original", "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_OK
+    assert moved == [doc]
+    assert "moved to the" in capsys.readouterr().err
+
+
+def test_trash_original_kept_exit_code(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from seal import platform, trash
+
+    def fail(path: Path) -> None:
+        raise platform.TrashError("it couldn't be moved to the Trash (test)")
+
+    monkeypatch.setattr(trash, "move_to_trash", fail)
+    args = ["encrypt", str(doc), "--trash-original", "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ORIGINAL_KEPT
+    assert "but the original file was kept" in capsys.readouterr().err
+    assert doc.exists() and crypto.is_seal_file(doc.with_name("doc.txt.seal"))

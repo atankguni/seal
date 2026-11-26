@@ -9,7 +9,7 @@ Goals:
 *   **Self-contained:** No dependency on system binaries (no `openssl` CLI). Works the same on Windows, macOS and Linux, and packages into a truly standalone executable.
 *   **Private by default:** The original name is stored inside the encrypted file, so the `.seal` file can have a random name that reveals nothing.
 
-Non-goals: multiple recipients / public-key encryption, secure deletion of the original, compatibility with other tools' file formats, encrypting several separate files into one `.seal` in a single step (put them in a folder).
+Non-goals: multiple recipients / public-key encryption, secure deletion of the original (moving it to the Trash is supported, see §5.1), compatibility with other tools' file formats, encrypting several separate files into one `.seal` in a single step (put them in a folder).
 
 ## 2. Technology Stack
 *   **Language:** Python 3.10 or higher (folders need 3.10.12+, 3.11.4+ or 3.12+, for `tarfile`'s `data` filter).
@@ -110,7 +110,16 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 3. Optionally, user chooses a keyfile.
 4. User enters and confirms a password (must match; weak passwords get a warning, not an error).
 5. Seal streams the data through `encrypt_file` into a temp file next to the output, then atomically moves it into place.
-6. **The original is kept.** The success message says so ("The original file/folder was not deleted."), notes skipped links, and reminds the user to keep the keyfile safe if one was used.
+6. **The original is kept** unless "Move the original to the Trash" (`--trash-original`) is chosen. The success message says which ("…was not deleted." / "…was moved to the Trash."), notes skipped links, and reminds the user to keep the keyfile safe if one was used.
+7. **Move the original to the Trash** (`seal/trash.py`), in this order, keeping the original if any step fails:
+    1. Before encrypting: `snapshot()` the original (names, sizes, modification times; the whole tree for a folder).
+    2. Encrypt.
+    3. `verify_file()` the new `.seal` with the same password and keyfile (every chunk authenticated, nothing written) and check its stored name and kind match the original.
+    4. Compare a fresh snapshot: if the original changed during encryption, keep it.
+    5. `platform.move_to_trash()`: `NSFileManager.trashItemAtURL` on macOS (via ctypes, no PyObjC; supports Finder's "Put Back"), `send2trash` on Windows/Linux.
+    *   The GUI asks for confirmation each time (reminding the user to remember the password, and that the Trash is not secure deletion). The checkbox is off by default, never saved in preferences, and resets after each success and when another input is chosen.
+    *   If the original is kept, encryption still counts as done: the GUI shows "Encrypted to X, but the original was kept: <reason>." in normal color; the CLI exits with `4`.
+    *   Never offered for decryption: a `.seal` file is never removed by Seal.
 
 ### 5.2. Decryption flow
 1. User selects a `.seal` file. Seal checks the header (magic bytes, not the extension) and says if it is not a Seal file or needs a keyfile.
@@ -127,6 +136,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 ### 5.3a. Other operations (command line)
 *   `seal verify FILE`: checks the password and authenticates every chunk without writing anything. Exit 0 if intact, 3 otherwise.
 *   `seal rekey FILE [-o OUT] [-k OLD] [--new-keyfile K | --remove-keyfile]`: new password (asked twice, or the second line of `--password-stdin`). Replaces FILE in place unless `-o` is given. Keeps the existing keyfile unless told otherwise.
+*   `seal encrypt PATH --trash-original`: see §5.1 step 7. Exit code `4` if encryption worked but the original was kept.
 *   `seal info FILE`: format version, KDF and settings, whether a keyfile is needed, whether the name is stored. No password.
 
 ### 5.4. Atomic write procedure
@@ -149,6 +159,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 5.  **Options:**
     *   "Keyfile": read-only entry + "Choose…" and "Clear". In Encrypt mode a hint explains it is optional and must be kept.
     *   "Hide the file name (save under a random name)" checkbox, Encrypt mode only; toggling it re-suggests the output.
+    *   "Move the original to the Trash after encrypting" checkbox ("Recycle Bin" on Windows), Encrypt mode only; see §5.1 step 7.
 6.  **Password section:**
     *   "Password" `CTkEntry` (`show="•"`) with a "Show"/"Hide" button that toggles masking of both password fields (reset to hidden after each success).
     *   "Confirm password" `CTkEntry` (`show="•"`), Encrypt mode only.
@@ -201,7 +212,8 @@ seal/
 │   ├── paths.py            # output naming: .seal names, random names, numbered names
 │   ├── strength.py         # password strength estimate
 │   ├── settings.py         # the app's remembered preferences (JSON)
-│   ├── platform.py         # OS-specific code (reveal in Finder/Explorer)
+│   ├── platform.py         # OS-specific code (reveal in Finder/Explorer, move to Trash)
+│   ├── trash.py            # check-then-trash sequence for the original
 │   ├── assets/             # icon.png, icon.ico (window icon)
 │   └── gui/
 │       ├── __init__.py
@@ -322,7 +334,7 @@ def rekey_file(in_path: Path, out_path: Path, password: str, new_password: str, 
 3.  **`tests/test_crypto.py`:** all tests in §9. They must pass.
 4.  **`src/seal/gui/`:** `logic.py` (pure, tested) and `app.py` (`SealApp` UI per §6, validation per §8, worker thread and `after()` callbacks per §7.3).
 5.  **Entry points:** `src/seal/__main__.py`, the `seal` command in `pyproject.toml`, and `packaging/launcher.py` for PyInstaller.
-6.  **`README.md`:** what Seal does, install/run, the file format summary, and the note that originals are not deleted.
+6.  **`README.md`:** what Seal does, install/run, the file format summary, and what happens to originals (kept unless moved to the Trash; not secure deletion).
 
 ## 11. Final Output Requirements
 *   Provide every file from §7 in full. No placeholders, no `TODO`s, no "left as an exercise".

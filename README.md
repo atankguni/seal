@@ -19,7 +19,7 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 ## Using Seal
 
 1. Click **File…** or **Folder…** (or drop one onto the window). Seal switches to **Decrypt** for Seal files and to **Encrypt** for anything else.
-2. When encrypting, Seal suggests `report.pdf.seal` next to the original; **Change…** picks another place. Tick **Hide the file name** to save under a random name like `k7m2xq9fhd.seal` instead.
+2. When encrypting, Seal suggests `report.pdf.seal` next to the original; **Change…** picks another place. Tick **Hide the file name** to save under a random name like `k7m2xq9fhd.seal` instead, and **Move the original to the Trash** to have Seal remove the original once the encrypted file has been checked.
 3. Optionally choose a **Keyfile**: any file (a photo, random bytes) that will be needed together with the password.
 4. Enter the password (typed twice when encrypting). A strength rating appears as you type; **Show** reveals what you typed. Seal warns about weak or short passwords but lets you use them: the choice is yours.
 5. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
@@ -30,7 +30,7 @@ When decrypting, the result gets its original name in the folder shown under **S
 You can also start Seal with a file or folder already selected: `seal path/to/item`.
 
 Good to know:
-- **The original is not deleted** after encrypting. Delete it yourself if you need to; secure deletion is unreliable on SSDs.
+- **The original is kept** after encrypting, unless you tick **Move the original to the Trash** (`--trash-original` on the command line). Seal then first checks that the new `.seal` file decrypts correctly with your password and that the original didn't change meanwhile; if anything is off, the original stays. This is not secure deletion: empty the Trash when you're sure, and know that deleted data can linger on SSDs and in backups (Time Machine, iCloud). FileVault (on by default on recent Macs) keeps such leftovers encrypted.
 - **There is no password recovery.** If you forget the password, or lose the keyfile, the file cannot be decrypted. Keep a copy of the keyfile somewhere safe; changing even one byte of it makes it useless.
 - Decrypted files are created readable only by your user account (permissions `600` on macOS/Linux).
 - Symbolic links inside a folder are skipped when encrypting (Seal tells you how many).
@@ -47,6 +47,7 @@ The same encryption works from the terminal and in scripts:
 ```sh
 seal encrypt report.pdf                     # asks for the password twice, writes report.pdf.seal
 seal encrypt Photos --hide-name             # a folder, saved as e.g. k7m2xq9fhd.seal
+seal encrypt diary.txt --trash-original     # checks the result, then moves diary.txt to the Trash
 seal encrypt taxes.pdf --keyfile key.jpg    # needs both the password and key.jpg to decrypt
 seal decrypt k7m2xq9fhd.seal                # restores Photos/ next to it
 seal decrypt backup.seal -o ~/restore/backup.tar --force
@@ -58,7 +59,7 @@ seal rekey taxes.pdf.seal -k key.jpg --remove-keyfile
 seal info backup.seal                       # format and settings; no password needed
 ```
 
-The password is never accepted as an argument (other users could see it in the process list). Decrypting refuses to replace an existing file without `--force`, and never merges into an existing folder. Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or keyfile, or damaged file, `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
+The password is never accepted as an argument (other users could see it in the process list). Decrypting refuses to replace an existing file without `--force`, and never merges into an existing folder. Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or keyfile, or damaged file, `4` encrypted but the original was kept (`--trash-original`), `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
 
 ## File format
 
