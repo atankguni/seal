@@ -35,7 +35,10 @@ Good to know:
 - Decrypted files are created readable only by your user account (permissions `600` on macOS/Linux).
 - Symbolic links inside a folder are skipped when encrypting (Seal tells you how many).
 - If an operation fails or is cancelled, nothing is left behind and existing files are untouched. Closing the window during an operation cancels it first.
-- Files made by Seal 1.0 still decrypt.
+- Files made by Seal 1.0 still decrypt (`seal rekey` upgrades them to the current format).
+- A keyfile can't be inside the folder you're encrypting: it would end up locked inside the file it unlocks.
+- Seal remembers a few preferences ("Hide the file name", the last folder, the window size); never passwords, keyfiles or file names.
+- If Seal is killed or the computer loses power mid-operation, a hidden `.seal-….tmp` may be left next to the output. Seal removes it before the next operation in that folder (after an hour), or you can delete it yourself.
 
 ## Command line
 
@@ -48,6 +51,11 @@ seal encrypt taxes.pdf --keyfile key.jpg    # needs both the password and key.jp
 seal decrypt k7m2xq9fhd.seal                # restores Photos/ next to it
 seal decrypt backup.seal -o ~/restore/backup.tar --force
 echo "$PASSWORD" | seal encrypt data.csv --password-stdin --quiet
+
+seal verify backup.seal                     # is the password right and the file intact? writes nothing
+seal rekey backup.seal                      # change the password (asks for the old and new one)
+seal rekey taxes.pdf.seal -k key.jpg --remove-keyfile
+seal info backup.seal                       # format and settings; no password needed
 ```
 
 The password is never accepted as an argument (other users could see it in the process list). Decrypting refuses to replace an existing file without `--force`, and never merges into an existing folder. Exit codes: `0` success, `1` error, `2` bad arguments, `3` wrong password or keyfile, or damaged file, `130` interrupted. Run `seal encrypt --help` for all options. The command line doesn't need Tk.
@@ -76,6 +84,7 @@ Project layout:
 | `src/seal/cli.py` | `seal encrypt` / `seal decrypt`; opens the app when given no command. |
 | `src/seal/paths.py` | Output naming: `.seal` names, random names, numbered names. |
 | `src/seal/strength.py` | Password strength estimate. |
+| `src/seal/settings.py` | The app's remembered preferences. |
 | `src/seal/platform.py` | OS-specific code (reveal in Finder/Explorer). |
 | `src/seal/gui/logic.py` | GUI decisions that can be tested without a window. |
 | `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |

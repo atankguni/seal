@@ -122,6 +122,12 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 *   Encrypt: the output must not be the input, must not be a folder, its folder must exist, and it must not be inside the folder being encrypted. If it already exists, ask with `messagebox.askyesno` **on the main thread before starting the worker** (unless the user just chose it in the native "Save as" dialog, which asks itself).
 *   Encrypting a file that already looks like a Seal file: ask "This file already appears to be encrypted with Seal. Encrypt it again?"
 *   Decrypt (GUI): never overwrites; numbers the name instead. Decrypt (CLI): see §5.2.
+*   Keyfile (encrypt): must not be the input, the output, or inside the folder being encrypted.
+
+### 5.3a. Other operations (command line)
+*   `seal verify FILE`: checks the password and authenticates every chunk without writing anything. Exit 0 if intact, 3 otherwise.
+*   `seal rekey FILE [-o OUT] [-k OLD] [--new-keyfile K | --remove-keyfile]`: new password (asked twice, or the second line of `--password-stdin`). Replaces FILE in place unless `-o` is given. Keeps the existing keyfile unless told otherwise.
+*   `seal info FILE`: format version, KDF and settings, whether a keyfile is needed, whether the name is stored. No password.
 
 ### 5.4. Atomic write procedure
 1. Files: `tempfile.NamedTemporaryFile(dir=output.parent, prefix=".seal-", suffix=".tmp", delete=False)`; write, `flush()`, `os.fsync()`, then `os.replace(temp, output)`.
@@ -154,6 +160,9 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 9.  **Reveal button:** after a success, "Show in Finder" / "Show in Explorer" / "Open folder" (per OS) reveals the result. Hidden again when the mode, input or operation changes.
 
 Choosing an input (buttons, drag and drop, a path on the command line, or macOS "Open With"/double-click) switches the mode automatically: Decrypt for Seal files (by content), Encrypt for anything else, including folders. If the chosen Seal file needs a keyfile, the status says so.
+
+### 6.2a. Remembered preferences
+`seal/settings.py` stores a small JSON file (macOS `~/Library/Application Support/Seal/`, Windows `%APPDATA%\Seal\`, Linux `$XDG_CONFIG_HOME/seal/`; `SEAL_CONFIG_DIR` overrides): the "Hide the file name" choice, the folder the last input was chosen from (where File…/Folder… dialogs open), and the window size (never smaller than the minimum; the position is left to the OS). Never passwords, keyfile paths or file names. A missing or malformed file means defaults; a failed save is ignored.
 
 ### 6.3. Busy state
 While an operation runs, disable **all** inputs: mode selector, File/Folder/Change buttons, keyfile buttons, the hide-name checkbox, password fields and the Show/Hide button. The action button stays enabled as "Cancel". Drops and "Open With" requests are refused with a message. Re-enable everything when the operation finishes (success, failure or cancel).
@@ -191,6 +200,7 @@ seal/
 │   │   └── archive.py      # folders as streamed tar archives
 │   ├── paths.py            # output naming: .seal names, random names, numbered names
 │   ├── strength.py         # password strength estimate
+│   ├── settings.py         # the app's remembered preferences (JSON)
 │   ├── platform.py         # OS-specific code (reveal in Finder/Explorer)
 │   ├── assets/             # icon.png, icon.ico (window icon)
 │   └── gui/
@@ -198,7 +208,7 @@ seal/
 │       ├── app.py          # SealApp: widgets and wiring only (incl. drag and drop, macOS open-file)
 │       └── logic.py        # Mode enum, mode detection, input validation, dropped-file rules
 └── tests/
-    ├── conftest.py         # cheapest KDF settings for new files, so tests run fast
+    ├── conftest.py         # cheapest KDF settings for new files; a private preferences folder
     ├── fixtures/           # v1 sample files that must keep decrypting
     ├── test_crypto.py
     ├── test_strength.py
@@ -229,6 +239,7 @@ class CancelledError(SealError): ...            # cancelled; nothing was written
 class Kind(Enum): FILE, FOLDER
 @dataclass class Metadata: kind: Kind; name: str
 @dataclass class FileInfo: version: int; needs_keyfile: bool; kdf_name: str
+                          kdf_settings: str; name_stored: bool
 @dataclass class Result: path: Path; kind: Kind; skipped: int = 0
 
 MIN_PASSWORD_LENGTH = 10
@@ -238,7 +249,7 @@ OutputChooser = Callable[[Metadata], Path]      # picks the output once the name
 def is_seal_file(path: Path) -> bool: ...
 def read_info(path: Path) -> FileInfo: ...                        # header only, no password
 def check_new_password(password: str) -> None: ...
-def check_encrypt_paths(in_path: Path, out_path: Path) -> None: ...
+def check_encrypt_paths(in_path: Path, out_path: Path, keyfile: Path | None = None) -> None: ...
 def check_decrypt_input(in_path: Path) -> None: ...
 def check_keyfile(keyfile: Path | None) -> None: ...
 def encrypt_file(in_path: Path, out_path: Path, password: str, *,
@@ -249,8 +260,16 @@ def decrypt_file(in_path: Path, output: Path | OutputChooser, password: str, *,
                  keyfile: Path | None = None,
                  progress: ProgressCallback | None = None,
                  cancel: threading.Event | None = None) -> Result: ...
+def verify_file(in_path: Path, password: str, *, keyfile=None, progress=None,
+                cancel=None) -> Metadata: ...             # authenticate everything, write nothing
+def rekey_file(in_path: Path, out_path: Path, password: str, new_password: str, *,
+               keyfile=None, new_keyfile=None, progress=None, cancel=None) -> Result: ...
 ```
 *   `in_path` for `encrypt_file` may be a file or a folder.
+*   A keyfile may not be the input, the output, or inside the folder being encrypted (it would end up locked inside the file it unlocks).
+*   `rekey_file` streams decrypted content straight into a new encryptor (no plaintext on disk). `out_path` may equal `in_path`; the replacement happens only after every old chunk is verified, and after the input is closed (Windows). The result is always v2 with current defaults; `new_keyfile=None` means no keyfile.
+*   Before writing, `encrypt_file`, `decrypt_file` and `rekey_file` delete `.seal-*.tmp` items in the output folder that haven't been modified for an hour (left by a crash or power loss; an operation in progress keeps writing, so it is never touched).
+*   A failed memory allocation in the KDF becomes a `SealError` saying how much memory is needed.
 *   `decrypt_file` calls an `OutputChooser` only after the password is verified and before anything is written, so callers can name the output after the original.
 *   `progress(0, total)` is called right after key derivation, then as data is processed.
 *   `cancel` is checked before each chunk; when set, the function raises `CancelledError` and the temp output is deleted.
@@ -281,7 +300,7 @@ def decrypt_file(in_path: Path, output: Path | OutputChooser, password: str, *,
 10. **Large files (multi-GB):** memory stays flat thanks to streaming; progress bar moves smoothly.
 
 ## 9. Tests (pytest)
-`tests/test_crypto.py` covers the format, `tests/test_cli.py` the command line, `tests/test_strength.py` the strength estimate, and `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`). Use `tmp_path`. `tests/conftest.py` sets the cheapest allowed KDF settings for new files. Cover:
+`tests/test_crypto.py` covers the format and operations, `tests/test_cli.py` the command line, `tests/test_settings.py` preferences, `tests/test_strength.py` the strength estimate, and `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`). Use `tmp_path`. `tests/conftest.py` sets the cheapest allowed KDF settings for new files. Cover:
 *   Round-trip for sizes `0`, `1`, `CHUNK_SIZE - 1`, `CHUNK_SIZE`, `CHUNK_SIZE + 1`, `3 * CHUNK_SIZE + 7`; folders (nested, empty folders, empty files, Unicode names).
 *   Unicode password round-trip, including NFC vs NFD forms of the same password.
 *   Wrong password → `AuthenticationError`, the output chooser is never called, and nothing is written.

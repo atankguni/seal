@@ -16,7 +16,6 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - Drag and drop a file onto the window (via `tkinterdnd2`).
 - App icon, and a PyInstaller build (`packaging/seal.spec`) that registers `.seal` files on macOS.
 - Linux desktop entry and `.seal` MIME type (`packaging/linux/install.sh`).
-
 - **File format version 2** (Seal 1.0 files still decrypt):
   - Folders: encrypted as one `.seal` file (a tar archive streamed through the encryption; never written unencrypted) and restored safely.
   - The original name is stored inside, encrypted, in a fixed-size block. "Hide the file name" / `--hide-name` saves under a random name; decrypting restores the real one.
@@ -24,6 +23,13 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
   - Optional keyfile, needed together with the password.
 - GUI: File…/Folder… buttons, Keyfile option, "Hide the file name" option; decrypting saves into a folder under the original name and numbers it rather than overwriting.
 - CLI: folders, `--hide-name`, `-k/--keyfile`; `decrypt` restores the original name next to the file.
+- `seal verify` (check the password and the whole file, writing nothing), `seal rekey` (change the password or keyfile without decrypting to disk; also upgrades version 1 files) and `seal info`.
+- The app remembers "Hide the file name", the last folder used and the window size.
+- Leftover temp files from a crash or power loss are cleaned up before the next operation in that folder.
+
+### Fixed
+- A keyfile inside the folder being encrypted (or the file itself) is refused: it would have been locked inside the encrypted file.
+- Running out of memory during key derivation gives a clear message instead of "Unexpected error".
 
 ### Changed
 - `seal.crypto` is now a package (`api`, `errors`, `kdf`, `format`, `stream`, `archive`); `encrypt_file`/`decrypt_file` take keyword-only options and return a `Result`; `decrypt_file` accepts a function that picks the output once the original name is known.

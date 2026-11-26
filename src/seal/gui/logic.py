@@ -103,7 +103,7 @@ def validate_job(
     try:
         crypto.check_keyfile(keyfile)
         if mode is Mode.ENCRYPT:
-            crypto.check_encrypt_paths(in_path, out_path)
+            crypto.check_encrypt_paths(in_path, out_path, keyfile)
             crypto.check_new_password(password)
             if password != confirmation:
                 return "The passwords do not match."

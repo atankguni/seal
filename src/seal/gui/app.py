@@ -19,7 +19,7 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from tkinterdnd2 import COPY, DND_FILES, TkinterDnD
 
-from seal import crypto, strength
+from seal import crypto, settings, strength
 from seal.gui.logic import (
     Mode,
     decrypt_destination,
@@ -33,6 +33,8 @@ from seal.gui.logic import (
 )
 from seal.platform import reveal_in_file_manager, reveal_label
 
+MIN_SIZE = (500, 600)
+DEFAULT_SIZE = (540, 640)
 ERROR_COLOR = ("#c0392b", "#ff6b6b")
 SUCCESS_COLOR = ("#1e8449", "#58d68d")
 STRENGTH_COLORS = {
@@ -50,8 +52,10 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self, initial_file: Path | None = None) -> None:
         super().__init__()
         self.title("Seal")
-        self.minsize(500, 600)
-        self.geometry("540x640")
+        self.prefs = settings.load()
+        self.minsize(*MIN_SIZE)
+        width, height = self.prefs.size(MIN_SIZE) or DEFAULT_SIZE
+        self.geometry(f"{width}x{height}")
 
         self.mode = Mode.ENCRYPT
         self.busy = False
@@ -69,7 +73,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.input_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.keyfile_var = tk.StringVar()
-        self.hide_name_var = tk.BooleanVar(value=False)
+        self.hide_name_var = tk.BooleanVar(value=self.prefs.hide_name)
         for var in (self.input_var, self.output_var):
             var.trace_add("write", lambda *_: self._update_action_state())
 
@@ -353,6 +357,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._set_output(suggest_output(in_path, self.mode, self.hide_name_var.get()))
 
     def _on_hide_name_toggled(self) -> None:
+        self.prefs.hide_name = self.hide_name_var.get()
         self._suggest_output()
 
     def _set_output(self, path: Path, confirmed_by_dialog: bool = False) -> None:
@@ -445,25 +450,36 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
     # ------------------------------------------------------------ dialogs --
 
-    def _browse_input(self) -> None:
+    def _start_folder(self) -> str:
+        """Where file dialogs open: next to the current input, else the folder
+        remembered from last time, else the home folder."""
         current = self.input_var.get()
+        if current and Path(current).parent.is_dir():
+            return str(Path(current).parent)
+        return str(self.prefs.last_folder_path() or Path.home())
+
+    def _remember_folder(self, folder: Path) -> None:
+        self.prefs.last_folder = str(folder)
+
+    def _browse_input(self) -> None:
         path = filedialog.askopenfilename(
             parent=self,
             title="Choose a file to encrypt or decrypt",
-            initialdir=str(Path(current).parent) if current else str(Path.home()),
+            initialdir=self._start_folder(),
         )
         if path:
+            self._remember_folder(Path(path).parent)
             self._select_input(Path(path))
 
     def _browse_folder(self) -> None:
-        current = self.input_var.get()
         path = filedialog.askdirectory(
             parent=self,
             title="Choose a folder to encrypt",
-            initialdir=str(Path(current).parent) if current else str(Path.home()),
+            initialdir=self._start_folder(),
             mustexist=True,
         )
         if path:
+            self._remember_folder(Path(path).parent)
             self._select_input(Path(path))
 
     def _choose_output(self) -> None:
@@ -686,7 +702,13 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._destroy_when_worker_done()
             return
         self.closing = True
+        self._save_prefs()
         self.destroy()
+
+    def _save_prefs(self) -> None:
+        with contextlib.suppress(tk.TclError):
+            self.prefs.window_size = f"{self.winfo_width()}x{self.winfo_height()}"
+        settings.save(self.prefs)
 
     def _destroy_when_worker_done(self) -> None:
         # Wait for the worker to delete its temp file before exiting; a killed
@@ -694,6 +716,7 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         if self.worker is not None and self.worker.is_alive():
             self.after(50, self._destroy_when_worker_done)
             return
+        self._save_prefs()
         self.destroy()
 
 

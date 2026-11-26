@@ -22,10 +22,10 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.exceptions import InternalError, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from seal.crypto.errors import InvalidHeaderError, KeyfileError
+from seal.crypto.errors import InvalidHeaderError, KeyfileError, SealError
 
 KEY_SIZE = 32  # AES-256
 PARAMS_SIZE = 8  # bytes reserved for KDF parameters in a v2 header
@@ -55,6 +55,13 @@ class ScryptParams:
     def pack(self) -> bytes:
         return struct.pack(">BBB5x", self.log2_n, self.r, self.p)
 
+    @property
+    def memory_mib(self) -> int:
+        return 128 * (1 << self.log2_n) * self.r // (1024 * 1024)
+
+    def describe(self) -> str:
+        return f"N=2^{self.log2_n}, r={self.r}, p={self.p} ({self.memory_mib} MiB)"
+
 
 @dataclass(frozen=True)
 class Argon2Params:
@@ -67,6 +74,13 @@ class Argon2Params:
 
     def pack(self) -> bytes:
         return struct.pack(">IBB2x", self.memory_kib, self.iterations, self.lanes)
+
+    @property
+    def memory_mib(self) -> int:
+        return self.memory_kib // 1024
+
+    def describe(self) -> str:
+        return f"{self.memory_mib} MiB, {self.iterations} iterations, {self.lanes} lanes"
 
 
 KdfParams = ScryptParams | Argon2Params
@@ -171,16 +185,23 @@ def derive_key(
     if keyfile is not None:
         secret = hmac.new(keyfile, secret, hashlib.sha256).digest()
 
-    if isinstance(params, Argon2Params):
-        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    try:
+        if isinstance(params, Argon2Params):
+            from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-        return Argon2id(
-            salt=salt,
-            length=KEY_SIZE,
-            iterations=params.iterations,
-            lanes=params.lanes,
-            memory_cost=params.memory_kib,
+            return Argon2id(
+                salt=salt,
+                length=KEY_SIZE,
+                iterations=params.iterations,
+                lanes=params.lanes,
+                memory_cost=params.memory_kib,
+            ).derive(secret)
+        return Scrypt(
+            salt=salt, length=KEY_SIZE, n=2**params.log2_n, r=params.r, p=params.p
         ).derive(secret)
-    return Scrypt(salt=salt, length=KEY_SIZE, n=2**params.log2_n, r=params.r, p=params.p).derive(
-        secret
-    )
+    except (MemoryError, InternalError):
+        # The KDF's memory allocation failed (OpenSSL reports it as an internal error).
+        raise SealError(
+            f"Not enough free memory: this needs about {params.memory_mib} MiB. "
+            "Close some apps and try again."
+        ) from None

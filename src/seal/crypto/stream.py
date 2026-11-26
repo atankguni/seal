@@ -17,6 +17,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, BinaryIO
@@ -89,6 +90,48 @@ def atomic_dir(out_path: Path) -> Iterator[Path]:
     except BaseException:
         shutil.rmtree(tmp_path, ignore_errors=True)
         raise
+
+
+TEMP_PATTERN = ".seal-*.tmp"
+STALE_AFTER = 60 * 60  # seconds without any write
+
+
+def _newest_mtime(path: Path) -> float:
+    newest = path.lstat().st_mtime
+    if path.is_dir() and not path.is_symlink():
+        for root, dirs, files in os.walk(path):
+            for name in (*dirs, *files):
+                with contextlib.suppress(OSError):
+                    newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+    return newest
+
+
+def remove_stale_temps(folder: Path, stale_after: float = STALE_AFTER) -> int:
+    """Delete temp files/folders that a crash or power loss left in folder.
+
+    Cancel and errors clean up after themselves; only a killed process leaves
+    a temp behind, possibly holding partial (unverified) plaintext. A temp
+    still being written has recent modification times, so anything untouched
+    for `stale_after` seconds is abandoned. Returns how many were removed.
+    """
+    removed = 0
+    cutoff = time.time() - stale_after
+    try:
+        candidates = list(Path(folder).glob(TEMP_PATTERN))
+    except OSError:
+        return 0
+    for path in candidates:
+        try:
+            if _newest_mtime(path) > cutoff:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            removed += 1
+        except OSError:
+            continue  # best effort: never fail an operation over cleanup
+    return removed
 
 
 # --------------------------------------------------------------------------- #

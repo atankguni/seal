@@ -229,3 +229,12 @@ def test_describe_results(tmp_path: Path) -> None:
     )
     restored = crypto.Result(tmp_path / "Photos", crypto.Kind.FOLDER)
     assert describe_result(Mode.DECRYPT, restored) == "Decrypted folder Photos."
+
+
+def test_keyfile_inside_folder_reported(tmp_path: Path) -> None:
+    folder = tmp_path / "Photos"
+    folder.mkdir()
+    key = folder / "key.jpg"
+    key.write_bytes(b"jpeg")
+    error = validate_job(Mode.ENCRYPT, folder, tmp_path / "Photos.seal", PASSWORD, PASSWORD, key)
+    assert error is not None and "inside the folder" in error

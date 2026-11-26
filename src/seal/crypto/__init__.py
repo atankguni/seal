@@ -25,6 +25,8 @@ from seal.crypto.api import (
     encrypt_file,
     is_seal_file,
     read_info,
+    rekey_file,
+    verify_file,
 )
 from seal.crypto.errors import (
     AuthenticationError,
@@ -62,4 +64,6 @@ __all__ = [
     "encrypt_file",
     "is_seal_file",
     "read_info",
+    "rekey_file",
+    "verify_file",
 ]

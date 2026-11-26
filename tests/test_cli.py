@@ -225,3 +225,104 @@ def test_v1_file_decrypts_with_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     args = ["decrypt", str(fixture), "-o", str(out), "--password-stdin", "-q"]
     assert run(monkeypatch, args, "fixture password 1") == cli.EXIT_OK
     assert out.stat().st_size == 2 * 64 * 1024 + 1234
+
+
+# --------------------------------------------------------- info, verify, rekey --
+
+
+def _encrypted(monkeypatch: pytest.MonkeyPatch, doc: Path, *extra: str) -> Path:
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin", "-q", *extra], PASSWORD) == 0
+    return doc.with_name("doc.txt.seal")
+
+
+def test_info(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    enc = _encrypted(monkeypatch, doc)
+    capsys.readouterr()
+    assert run(monkeypatch, ["info", str(enc)]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert "format version 2" in out and "Keyfile: not used" in out
+    assert run(monkeypatch, ["info", str(doc)]) == cli.EXIT_ERROR  # not a Seal file
+
+
+def test_verify(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    enc = _encrypted(monkeypatch, doc)
+    before = sorted(tmp_path.iterdir())
+    assert run(monkeypatch, ["verify", str(enc), "--password-stdin"], PASSWORD) == cli.EXIT_OK
+    assert 'OK: the password is correct and the file is intact (file "doc.txt")' in (
+        capsys.readouterr().err
+    )
+    assert run(monkeypatch, ["verify", str(enc), "--password-stdin"], "nope") == (
+        cli.EXIT_AUTH_FAILED
+    )
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_rekey_in_place(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    enc = _encrypted(monkeypatch, doc)
+    new = "another long passphrase"
+    args = ["rekey", str(enc), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, f"{PASSWORD}\n{new}\n") == cli.EXIT_OK
+    verify = ["verify", str(enc), "--password-stdin", "-q"]
+    assert run(monkeypatch, verify, PASSWORD) == cli.EXIT_AUTH_FAILED
+    assert run(monkeypatch, verify, new) == cli.EXIT_OK
+
+
+def test_rekey_wrong_password_and_short_new_password(
+    monkeypatch: pytest.MonkeyPatch, doc: Path
+) -> None:
+    enc = _encrypted(monkeypatch, doc)
+    original = enc.read_bytes()
+    args = ["rekey", str(enc), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, "wrong one!!\nanother long passphrase\n") == (
+        cli.EXIT_AUTH_FAILED
+    )
+    assert run(monkeypatch, args, f"{PASSWORD}\nshort\n") == cli.EXIT_ERROR
+    assert enc.read_bytes() == original
+
+
+def test_rekey_output_needs_force(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    enc = _encrypted(monkeypatch, doc)
+    target = doc.with_name("copy.seal")
+    target.write_bytes(b"old")
+    args = ["rekey", str(enc), "-o", str(target), "--password-stdin", "-q"]
+    stdin = f"{PASSWORD}\nanother long passphrase\n"
+    assert run(monkeypatch, args, stdin) == cli.EXIT_ERROR
+    assert run(monkeypatch, [*args, "--force"], stdin) == cli.EXIT_OK
+    assert crypto.is_seal_file(target)
+
+
+def test_rekey_keyfile_kept_replaced_or_removed(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path
+) -> None:
+    key, key2 = tmp_path / "k1", tmp_path / "k2"
+    key.write_bytes(b"first key")
+    key2.write_bytes(b"second key")
+    enc = _encrypted(monkeypatch, doc, "-k", str(key))
+    stdin = f"{PASSWORD}\n{PASSWORD}\n"
+    base = ["rekey", str(enc), "--password-stdin", "-q"]
+
+    assert run(monkeypatch, base, stdin) == cli.EXIT_ERROR  # needs its keyfile
+    assert run(monkeypatch, [*base, "-k", str(key)], stdin) == cli.EXIT_OK  # keeps it
+    assert crypto.read_info(enc).needs_keyfile
+    assert run(monkeypatch, [*base, "-k", str(key), "--new-keyfile", str(key2)], stdin) == 0
+    verify = ["verify", str(enc), "--password-stdin", "-q", "-k"]
+    assert run(monkeypatch, [*verify, str(key)], PASSWORD) == cli.EXIT_AUTH_FAILED
+    assert run(monkeypatch, [*verify, str(key2)], PASSWORD) == cli.EXIT_OK
+    assert run(monkeypatch, [*base, "-k", str(key2), "--remove-keyfile"], stdin) == 0
+    assert not crypto.read_info(enc).needs_keyfile
+
+
+def test_keyfile_inside_folder_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "Project"
+    folder.mkdir()
+    (folder / "key").write_bytes(b"key")
+    args = ["encrypt", str(folder), "-k", str(folder / "key"), "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
+    assert "inside the folder" in capsys.readouterr().err
+    assert not (tmp_path / "Project.seal").exists()

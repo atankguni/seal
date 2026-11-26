@@ -3,11 +3,12 @@ and the input checks shared by the GUI and command line."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import threading
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -44,6 +45,7 @@ from seal.crypto.stream import (
     atomic_file,
     check_cancel,
     nonce,
+    remove_stale_temps,
 )
 from seal.paths import decrypted_name
 
@@ -66,6 +68,8 @@ class FileInfo:
     version: int
     needs_keyfile: bool
     kdf_name: str
+    kdf_settings: str = ""  # e.g. "256 MiB, 3 iterations, 4 lanes"
+    name_stored: bool = True  # False for v1 files (name comes from the file name)
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,13 @@ def read_info(path: Path) -> FileInfo:
             header = read_header(f)
     except OSError as exc:
         raise _friendly_os_error(exc) from None
-    return FileInfo(header.version, header.needs_keyfile, header.kdf.name)
+    return FileInfo(
+        header.version,
+        header.needs_keyfile,
+        header.kdf.name,
+        header.kdf.describe(),
+        name_stored=header.version >= 2,
+    )
 
 
 def check_new_password(password: str) -> None:
@@ -107,8 +117,9 @@ def check_new_password(password: str) -> None:
         )
 
 
-def check_encrypt_paths(in_path: Path, out_path: Path) -> None:
-    """Raise SealError if in_path (file or folder) can't be encrypted to out_path."""
+def check_encrypt_paths(in_path: Path, out_path: Path, keyfile: Path | None = None) -> None:
+    """Raise SealError if in_path (file or folder) can't be encrypted to out_path
+    (with keyfile, if given)."""
     in_path, out_path = Path(in_path), Path(out_path)
     if not in_path.exists():
         raise SealError("The file or folder to encrypt does not exist.")
@@ -117,6 +128,36 @@ def check_encrypt_paths(in_path: Path, out_path: Path) -> None:
     _check_output_file(in_path, out_path)
     if in_path.is_dir() and out_path.resolve().is_relative_to(in_path.resolve()):
         raise SealError("Save the encrypted file outside the folder being encrypted.")
+    if keyfile is not None:
+        check_keyfile(keyfile)
+        _check_keyfile_location(Path(keyfile), in_path, out_path)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    if a.resolve() == b.resolve():
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _check_keyfile_location(keyfile: Path, in_path: Path, out_path: Path) -> None:
+    """A keyfile locked inside the file it unlocks is lost once the original is
+    deleted, and one used as the output would be overwritten."""
+    if _same_file(keyfile, out_path):
+        raise KeyfileError("The keyfile can't be the output file: it would be overwritten.")
+    if in_path.is_dir():
+        if keyfile.resolve().is_relative_to(in_path.resolve()):
+            raise KeyfileError(
+                "The keyfile is inside the folder being encrypted. Move it somewhere else "
+                "first, or it would end up locked inside the encrypted file."
+            )
+    elif _same_file(keyfile, in_path):
+        raise KeyfileError(
+            "The keyfile can't be the file being encrypted: once the original is "
+            "deleted, the keyfile would be gone too."
+        )
 
 
 def check_decrypt_input(in_path: Path) -> None:
@@ -198,9 +239,10 @@ def encrypt_file(
     """
     in_path, out_path = Path(in_path), Path(out_path)
     check_new_password(password)
-    check_encrypt_paths(in_path, out_path)
     check_keyfile(keyfile)
+    check_encrypt_paths(in_path, out_path, keyfile)
     meta = _metadata_for(in_path)
+    remove_stale_temps(out_path.parent)
 
     try:
         secret = kdf.keyfile_secret(keyfile) if keyfile is not None else None
@@ -242,30 +284,29 @@ def encrypt_file(
 # --------------------------------------------------------------------------- #
 
 
-def decrypt_file(
+@dataclass
+class _Opened:
+    """A .seal file whose password has been verified (metadata decrypted)."""
+
+    header: Header
+    meta: Metadata
+    reader: ChunkDecryptor  # the content, verified chunk by chunk
+
+
+@contextlib.contextmanager
+def _open_sealed(
     in_path: Path,
-    output: Path | OutputChooser,
     password: str,
-    *,
-    keyfile: Path | None = None,
-    progress: ProgressCallback | None = None,
-    cancel: threading.Event | None = None,
-) -> Result:
-    """Decrypt a .seal file (v1 or v2), verifying every chunk.
-
-    `output` is either the path to write, or a function that picks it from the
-    file's metadata (original name and kind). For a folder, the output path is
-    the folder to create; it must not exist yet.
-
-    On any failure, including cancellation, nothing is created and an existing
-    output file is left unchanged.
-    """
-    in_path = Path(in_path)
+    keyfile: Path | None,
+    progress: ProgressCallback | None,
+    cancel: threading.Event | None,
+) -> Iterator[_Opened]:
+    """Validate the header, derive the key and check it against the metadata
+    block (v2) before yielding. OSErrors in the body become SealErrors."""
     if not password:
         raise SealError("Please enter the password.")
     check_decrypt_input(in_path)
     check_keyfile(keyfile)
-
     try:
         with open(in_path, "rb") as f:
             header = read_header(f)  # validated before any expensive work
@@ -294,22 +335,121 @@ def decrypt_file(
                 _report(progress, done, body_total)
 
             meta = _read_metadata(f, header, aead, in_path, auth_message, count)
-            out_path = Path(output(meta) if callable(output) else output)
-            _check_output_for(meta.kind, in_path, out_path)
-
             reader = ChunkDecryptor(aead, header, f, auth_message, count, cancel)
-            if meta.kind is Kind.FOLDER:
-                with atomic_dir(out_path) as tmp:
-                    archive.extract(reader, tmp)
-                    reader.verify_complete()
-            else:
-                with atomic_file(out_path) as out:
-                    while block := reader.read(header.chunk_size):
-                        out.write(block)
-                    reader.verify_complete()
+            yield _Opened(header, meta, reader)
     except OSError as exc:
         raise _friendly_os_error(exc) from None
+
+
+def decrypt_file(
+    in_path: Path,
+    output: Path | OutputChooser,
+    password: str,
+    *,
+    keyfile: Path | None = None,
+    progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
+) -> Result:
+    """Decrypt a .seal file (v1 or v2), verifying every chunk.
+
+    `output` is either the path to write, or a function that picks it from the
+    file's metadata (original name and kind). For a folder, the output path is
+    the folder to create; it must not exist yet.
+
+    On any failure, including cancellation, nothing is created and an existing
+    output file is left unchanged.
+    """
+    in_path = Path(in_path)
+    with _open_sealed(in_path, password, keyfile, progress, cancel) as sealed:
+        meta, reader = sealed.meta, sealed.reader
+        out_path = Path(output(meta) if callable(output) else output)
+        _check_output_for(meta.kind, in_path, out_path)
+        remove_stale_temps(out_path.parent)
+        if meta.kind is Kind.FOLDER:
+            with atomic_dir(out_path) as tmp:
+                archive.extract(reader, tmp)
+                reader.verify_complete()
+        else:
+            with atomic_file(out_path) as out:
+                while block := reader.read(sealed.header.chunk_size):
+                    out.write(block)
+                reader.verify_complete()
     return Result(out_path, meta.kind)
+
+
+def verify_file(
+    in_path: Path,
+    password: str,
+    *,
+    keyfile: Path | None = None,
+    progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
+) -> Metadata:
+    """Check the password (and keyfile) and authenticate the whole file
+    without writing anything. Returns the stored name and kind.
+
+    Raises AuthenticationError if the password is wrong or any part of the
+    file was damaged, modified or cut off.
+    """
+    in_path = Path(in_path)
+    with _open_sealed(in_path, password, keyfile, progress, cancel) as sealed:
+        sealed.reader.verify_complete()
+    return sealed.meta
+
+
+def rekey_file(
+    in_path: Path,
+    out_path: Path,
+    password: str,
+    new_password: str,
+    *,
+    keyfile: Path | None = None,
+    new_keyfile: Path | None = None,
+    progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
+) -> Result:
+    """Re-encrypt a .seal file with a new password and/or keyfile.
+
+    The content streams straight from the decryptor into the encryptor, so no
+    plaintext is written to disk. out_path may be in_path (replace in place):
+    the new file only replaces it once every chunk of the old one has been
+    verified. The result is always format v2 with the current KDF defaults
+    (a v1 file keeps the name it would decrypt to).
+    """
+    in_path, out_path = Path(in_path), Path(out_path)
+    check_new_password(new_password)
+    check_decrypt_input(in_path)
+    check_keyfile(new_keyfile)
+    in_place = _same_file(in_path, out_path)
+    if not in_place:
+        _check_output_file(in_path, out_path)
+    if new_keyfile is not None and (
+        _same_file(new_keyfile, in_path) or _same_file(new_keyfile, out_path)
+    ):
+        raise KeyfileError("The keyfile can't be the encrypted file itself.")
+    remove_stale_temps(out_path.parent)
+
+    try:
+        secret = kdf.keyfile_secret(new_keyfile) if new_keyfile is not None else None
+        header = new_header(kdf.default_params(), needs_keyfile=secret is not None)
+        # Output outside, input inside: the input is closed before the temp file
+        # replaces it (Windows can't replace a file that is still open).
+        with (
+            atomic_file(out_path) as out,
+            _open_sealed(in_path, password, keyfile, progress, cancel) as sealed,
+        ):
+            aead = AESGCM(kdf.derive_key(new_password, header.kdf, header.salt, secret))
+            check_cancel(cancel)
+            out.write(header.raw)
+            out.write(aead.encrypt(nonce(header, 0, False), pack_metadata(sealed.meta), header.raw))
+            encryptor = ChunkEncryptor(aead, header, out, cancel)
+            while block := sealed.reader.read(header.chunk_size):
+                encryptor.write(block)
+            sealed.reader.verify_complete()  # before the new file can replace anything
+            encryptor.close()
+    except OSError as exc:
+        raise _friendly_os_error(exc) from None
+    return Result(out_path, sealed.meta.kind)
 
 
 def _read_metadata(

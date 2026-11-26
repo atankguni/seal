@@ -18,3 +18,11 @@ def fast_kdf(monkeypatch: pytest.MonkeyPatch) -> None:
         kdf, "DEFAULT_ARGON2", kdf.Argon2Params(memory_kib=8 * 1024, iterations=1, lanes=1)
     )
     monkeypatch.setattr(kdf, "DEFAULT_SCRYPT", kdf.ScryptParams(log2_n=14))
+
+
+@pytest.fixture(autouse=True)
+def private_config_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Never read or write the real preferences file."""
+    monkeypatch.setenv("SEAL_CONFIG_DIR", str(tmp_path_factory.mktemp("config")))

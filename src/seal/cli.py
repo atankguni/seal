@@ -2,8 +2,11 @@
 
     seal                           open the app
     seal FILE                      open the app with FILE selected
-    seal encrypt FILE [-o OUT]     encrypt from the terminal
+    seal encrypt PATH [-o OUT]     encrypt a file or folder from the terminal
     seal decrypt FILE [-o OUT]     decrypt from the terminal
+    seal verify FILE               check the password and the whole file, write nothing
+    seal rekey FILE                change the password (or keyfile) of a .seal file
+    seal info FILE                 show what can be known without the password
 
 The GUI is imported only when needed, so the command line also works on
 machines without Tk (servers, minimal containers).
@@ -27,7 +30,7 @@ EXIT_USAGE = 2  # argparse's own convention for bad arguments
 EXIT_AUTH_FAILED = 3  # wrong password, or the file was damaged or modified
 EXIT_INTERRUPTED = 130  # Ctrl-C, as shells report it
 
-COMMANDS = ("encrypt", "decrypt")
+COMMANDS = ("encrypt", "decrypt", "verify", "rekey", "info")
 
 
 class CliError(Exception):
@@ -74,19 +77,57 @@ def _build_parser() -> argparse.ArgumentParser:
         "for a folder, the folder to create",
     )
 
-    for cmd in (enc, dec):
+    ver = sub.add_parser(
+        "verify",
+        help="check the password and that the file is intact, without writing anything",
+        description="Decrypt in memory to check the password (and keyfile) and that no part "
+        "of the file was damaged, modified or cut off. Nothing is written. Useful for backups.",
+    )
+    ver.add_argument("path", type=Path, help="the .seal file to check")
+
+    rek = sub.add_parser(
+        "rekey",
+        help="change the password (or keyfile) of a .seal file",
+        description="Re-encrypt a .seal file with a new password, without writing the "
+        "decrypted contents to disk. The file is replaced only after it has been fully "
+        "verified. With --password-stdin, give the current password on the first line "
+        "and the new one on the second.",
+    )
+    rek.add_argument("path", type=Path, help="the .seal file")
+    rek.add_argument(
+        "-o", "--output", type=Path, help="write the result here instead of replacing PATH"
+    )
+    new_key = rek.add_mutually_exclusive_group()
+    new_key.add_argument(
+        "--new-keyfile", type=Path, help="require this keyfile from now on (instead of the old one)"
+    )
+    new_key.add_argument("--remove-keyfile", action="store_true", help="stop requiring a keyfile")
+
+    inf = sub.add_parser(
+        "info",
+        help="show a .seal file's format and settings (no password needed)",
+        description="Show what can be known about a .seal file without the password.",
+    )
+    inf.add_argument("path", type=Path, help="the .seal file")
+
+    for cmd in (enc, dec, rek):
         cmd.add_argument(
             "-f", "--force", action="store_true", help="replace the output file if it exists"
         )
-        cmd.add_argument(
-            "-k", "--keyfile", type=Path, help="a keyfile, needed in addition to the password"
+    for cmd in (enc, dec, ver, rek):
+        help_text = (
+            "the file's current keyfile"
+            if cmd is rek
+            else ("a keyfile, needed in addition to the password")
         )
+        cmd.add_argument("-k", "--keyfile", type=Path, help=help_text)
         cmd.add_argument(
             "--password-stdin",
             action="store_true",
             help="read the password from the first line of standard input (for scripts)",
         )
         cmd.add_argument("-q", "--quiet", action="store_true", help="no progress or messages")
+    inf.add_argument("-q", "--quiet", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -102,22 +143,22 @@ def _read_password_stdin(stdin: TextIO) -> str:
     return password[:-1] if password.endswith("\r") else password
 
 
-def _prompt_password(confirm: bool) -> str:
+def _prompt_password(confirm: bool, prompt: str = "Password") -> str:
     if not sys.stdin.isatty():
         raise CliError("No terminal to ask for the password. Use --password-stdin.")
-    password = getpass.getpass("Password: ")
+    password = getpass.getpass(f"{prompt}: ")
     if confirm:
         crypto.check_new_password(password)
-        if getpass.getpass("Confirm password: ") != password:
+        if getpass.getpass(f"Confirm {prompt.lower()}: ") != password:
             raise CliError("The passwords do not match.")
     return password
 
 
-def _get_password(args: argparse.Namespace, encrypting: bool) -> str:
+def _get_password(args: argparse.Namespace, encrypting: bool, prompt: str = "Password") -> str:
     if args.password_stdin:
         password = _read_password_stdin(sys.stdin)
     else:
-        password = _prompt_password(confirm=encrypting)
+        password = _prompt_password(confirm=encrypting, prompt=prompt)
     if encrypting:
         crypto.check_new_password(password)
         if not args.quiet and strength.estimate(password).label == strength.WEAK:
@@ -155,10 +196,13 @@ def _progress_printer(label: str, args: argparse.Namespace) -> crypto.ProgressCa
 
 
 def _run(args: argparse.Namespace) -> None:
-    if args.command == "encrypt":
-        _encrypt(args)
-    else:
-        _decrypt(args)
+    {
+        "encrypt": _encrypt,
+        "decrypt": _decrypt,
+        "verify": _verify,
+        "rekey": _rekey,
+        "info": _info,
+    }[args.command](args)
 
 
 def _encrypt(args: argparse.Namespace) -> None:
@@ -172,8 +216,7 @@ def _encrypt(args: argparse.Namespace) -> None:
     else:
         out_path = encrypted_name(in_path)
 
-    crypto.check_keyfile(args.keyfile)
-    crypto.check_encrypt_paths(in_path, out_path)
+    crypto.check_encrypt_paths(in_path, out_path, args.keyfile)
     if in_path.is_file() and crypto.is_seal_file(in_path) and not args.force:
         raise CliError("This file is already encrypted with Seal. Use --force to encrypt it again.")
     if out_path.exists() and not args.force:
@@ -224,6 +267,75 @@ def _decrypt(args: argparse.Namespace) -> None:
     )
     what = "folder " if result.kind is crypto.Kind.FOLDER else ""
     _say(f"Decrypted {what}to {result.path}.", args)
+
+
+def _check_sealed_input(args: argparse.Namespace) -> crypto.FileInfo:
+    """Cheap checks before asking for a password."""
+    crypto.check_keyfile(args.keyfile)
+    crypto.check_decrypt_input(args.path)
+    info = crypto.read_info(args.path)
+    if info.needs_keyfile and args.keyfile is None:
+        raise CliError("This file needs its keyfile. Give it with --keyfile.")
+    return info
+
+
+def _describe_meta(meta: crypto.Metadata) -> str:
+    return f'{"folder" if meta.kind is crypto.Kind.FOLDER else "file"} "{meta.name}"'
+
+
+def _verify(args: argparse.Namespace) -> None:
+    _check_sealed_input(args)
+    password = _get_password(args, encrypting=False)
+    meta = crypto.verify_file(
+        args.path, password, keyfile=args.keyfile, progress=_progress_printer("Verifying", args)
+    )
+    _say(f"OK: the password is correct and the file is intact ({_describe_meta(meta)}).", args)
+
+
+def _rekey(args: argparse.Namespace) -> None:
+    in_path: Path = args.path
+    info = _check_sealed_input(args)
+    out_path: Path = args.output or in_path
+    if args.output and out_path.exists() and not args.force:
+        raise CliError(f"{out_path} already exists. Use --force to replace it.")
+    if args.new_keyfile is not None:
+        new_keyfile: Path | None = args.new_keyfile
+    elif args.remove_keyfile:
+        new_keyfile = None
+    else:
+        new_keyfile = args.keyfile if info.needs_keyfile else None  # keep what it had
+    crypto.check_keyfile(new_keyfile)
+
+    password = _get_password(args, encrypting=False, prompt="Current password")
+    new_password = _get_password(args, encrypting=True, prompt="New password")
+    result = crypto.rekey_file(
+        in_path,
+        out_path,
+        password,
+        new_password,
+        keyfile=args.keyfile,
+        new_keyfile=new_keyfile,
+        progress=_progress_printer("Re-encrypting", args),
+    )
+    _say(f"Re-encrypted {result.path} with the new password.", args)
+    if new_keyfile is not None:
+        _say("It needs the keyfile too. Keep the keyfile safe.", args)
+    elif info.needs_keyfile:
+        _say("It no longer needs a keyfile.", args)
+
+
+def _info(args: argparse.Namespace) -> None:
+    crypto.check_decrypt_input(args.path)
+    info = crypto.read_info(args.path)
+    name = (
+        "stored inside, encrypted (shown when decrypting)"
+        if info.name_stored
+        else "not stored (version 1: taken from the file name)"
+    )
+    print(f"Seal file, format version {info.version}")
+    print(f"Key derivation: {info.kdf_name} ({info.kdf_settings})")
+    print(f"Keyfile: {'required' if info.needs_keyfile else 'not used'}")
+    print(f"Original name: {name}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

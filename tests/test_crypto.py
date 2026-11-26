@@ -588,3 +588,228 @@ def test_cancel_before_start(tmp_path: Path) -> None:
     with pytest.raises(CancelledError):
         crypto.encrypt_file(src, tmp_path / "a.seal", PASSWORD, cancel=event)
     assert not (tmp_path / "a.seal").exists()
+
+
+# ------------------------------------------------------- keyfile location --
+
+
+def test_keyfile_inside_folder_being_encrypted_rejected(tmp_path: Path) -> None:
+    folder = _make_folder(tmp_path)
+    key = folder / "key.bin"
+    key.write_bytes(b"key material")
+    with pytest.raises(KeyfileError, match="inside the folder"):
+        crypto.encrypt_file(folder, tmp_path / "f.seal", PASSWORD, keyfile=key)
+    assert not (tmp_path / "f.seal").exists()
+
+
+def test_keyfile_cannot_be_the_input_or_output(tmp_path: Path) -> None:
+    src = tmp_path / "doc.txt"
+    src.write_bytes(b"hello")
+    out = tmp_path / "doc.txt.seal"
+    with pytest.raises(KeyfileError, match="file being encrypted"):
+        crypto.encrypt_file(src, out, PASSWORD, keyfile=src)
+    out.write_bytes(b"old key")
+    with pytest.raises(KeyfileError, match="output"):
+        crypto.encrypt_file(src, out, PASSWORD, keyfile=out)
+    assert out.read_bytes() == b"old key"
+
+
+# ------------------------------------------------------------- low memory --
+
+
+def test_out_of_memory_gives_a_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    class NoMemory:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def derive(self, data: bytes) -> bytes:
+            raise MemoryError
+
+    monkeypatch.setattr(kdf, "Scrypt", NoMemory)
+    with pytest.raises(SealError, match=r"Not enough free memory: .* 16 MiB"):
+        kdf.derive_key(PASSWORD, kdf.ScryptParams(log2_n=14), bytes(16))
+
+
+def test_kdf_descriptions() -> None:
+    assert kdf.Argon2Params().describe() == "256 MiB, 3 iterations, 4 lanes"
+    assert kdf.ScryptParams().describe() == "N=2^17, r=8, p=1 (128 MiB)"
+
+
+def test_read_info(tmp_path: Path, keyfile: Path) -> None:
+    info = crypto.read_info(_encrypt(tmp_path, b"x", keyfile=keyfile))
+    assert (info.version, info.needs_keyfile, info.name_stored) == (2, True, True)
+    assert info.kdf_settings
+    v1 = crypto.read_info(FIXTURES / "v1-empty.seal")
+    assert (v1.version, v1.kdf_name, v1.name_stored) == (1, "scrypt", False)
+
+
+# ----------------------------------------------------------- stale temps --
+
+
+def _age(path: Path, seconds: float) -> None:
+    old = path.stat().st_mtime - seconds
+    os.utime(path, (old, old))
+
+
+def test_remove_stale_temps(tmp_path: Path) -> None:
+    from seal.crypto.stream import STALE_AFTER, remove_stale_temps
+
+    old_file = tmp_path / ".seal-old.tmp"
+    old_file.write_bytes(b"partial plaintext")
+    _age(old_file, STALE_AFTER + 60)
+    old_dir = tmp_path / ".seal-olddir.tmp"
+    (old_dir / "sub").mkdir(parents=True)
+    (old_dir / "sub" / "f").write_bytes(b"x")
+    for p in (old_dir / "sub" / "f", old_dir / "sub", old_dir):
+        _age(p, STALE_AFTER + 60)
+    busy_dir = tmp_path / ".seal-busy.tmp"  # old folder, but a file inside is being written
+    busy_dir.mkdir()
+    (busy_dir / "growing").write_bytes(b"x")
+    _age(busy_dir, STALE_AFTER + 60)
+    fresh = tmp_path / ".seal-fresh.tmp"
+    fresh.write_bytes(b"in progress")
+    unrelated = tmp_path / "notes.tmp"
+    unrelated.write_bytes(b"mine")
+    _age(unrelated, STALE_AFTER + 60)
+
+    assert remove_stale_temps(tmp_path) == 2
+    assert not old_file.exists() and not old_dir.exists()
+    assert busy_dir.exists() and fresh.exists() and unrelated.exists()
+
+
+def test_encrypt_cleans_stale_temps_in_output_folder(tmp_path: Path) -> None:
+    from seal.crypto.stream import STALE_AFTER
+
+    leftover = tmp_path / ".seal-crash.tmp"
+    leftover.write_bytes(b"left by a crash")
+    _age(leftover, STALE_AFTER + 60)
+    _encrypt(tmp_path, b"data")
+    assert not leftover.exists()
+
+
+# ---------------------------------------------------------------- verify --
+
+
+def test_verify_writes_nothing(tmp_path: Path) -> None:
+    src = tmp_path / "report.pdf"
+    src.write_bytes(_data(3 * CHUNK_SIZE))
+    enc = tmp_path / "x.seal"
+    crypto.encrypt_file(src, enc, PASSWORD)
+    before = sorted(tmp_path.iterdir())
+    meta = crypto.verify_file(enc, PASSWORD)
+    assert (meta.kind, meta.name) == (Kind.FILE, "report.pdf")
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_verify_detects_problems(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, _data(3 * CHUNK_SIZE))
+    with pytest.raises(AuthenticationError):
+        crypto.verify_file(enc, "wrong password")
+    blob = enc.read_bytes()
+    enc.write_bytes(blob[:-1])  # cut off
+    with pytest.raises(AuthenticationError):
+        crypto.verify_file(enc, PASSWORD)
+    damaged = bytearray(blob)
+    damaged[BODY_START + CHUNK_SIZE + 100] ^= 1  # a middle chunk
+    enc.write_bytes(bytes(damaged))
+    with pytest.raises(AuthenticationError):
+        crypto.verify_file(enc, PASSWORD)
+
+
+def test_verify_folder_and_v1(tmp_path: Path) -> None:
+    folder = _make_folder(tmp_path)
+    enc = tmp_path / "f.seal"
+    crypto.encrypt_file(folder, enc, PASSWORD)
+    assert crypto.verify_file(enc, PASSWORD).kind is Kind.FOLDER
+    meta = crypto.verify_file(FIXTURES / "v1-three-chunks.seal", "fixture password 1")
+    assert meta.name == "v1-three-chunks"
+
+
+# ----------------------------------------------------------------- rekey --
+
+NEW_PASSWORD = "a brand new passphrase"
+
+
+def test_rekey_in_place(tmp_path: Path) -> None:
+    data = _data(2 * CHUNK_SIZE + 5)
+    enc = _encrypt(tmp_path, data)
+    result = crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD)
+    assert result.path == enc and _no_temp_files(tmp_path)
+    with pytest.raises(AuthenticationError):
+        crypto.verify_file(enc, PASSWORD)
+    out = crypto.decrypt_file(enc, lambda m: tmp_path / ("restored-" + m.name), NEW_PASSWORD)
+    assert out.path.name == "restored-plain.bin"
+    assert out.path.read_bytes() == data
+
+
+def test_rekey_to_new_file_keeps_original(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, b"hello")
+    original = enc.read_bytes()
+    new = tmp_path / "new.seal"
+    crypto.rekey_file(enc, new, PASSWORD, NEW_PASSWORD)
+    assert enc.read_bytes() == original
+    assert crypto.verify_file(new, NEW_PASSWORD).name == "plain.bin"
+
+
+def test_rekey_wrong_password_changes_nothing(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, b"hello")
+    original = enc.read_bytes()
+    with pytest.raises(AuthenticationError):
+        crypto.rekey_file(enc, enc, "wrong password", NEW_PASSWORD)
+    assert enc.read_bytes() == original and _no_temp_files(tmp_path)
+
+
+def test_rekey_damaged_file_is_not_replaced(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, _data(3 * CHUNK_SIZE))
+    truncated = enc.read_bytes()[:-TAG_SIZE]
+    enc.write_bytes(truncated)
+    with pytest.raises(AuthenticationError):
+        crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD)
+    assert enc.read_bytes() == truncated and _no_temp_files(tmp_path)
+
+
+def test_rekey_short_new_password(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, b"hello")
+    with pytest.raises(WeakPasswordError):
+        crypto.rekey_file(enc, enc, PASSWORD, "short")
+
+
+def test_rekey_adds_and_removes_keyfile(tmp_path: Path, keyfile: Path) -> None:
+    enc = _encrypt(tmp_path, b"hello")
+    crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD, new_keyfile=keyfile)
+    assert crypto.read_info(enc).needs_keyfile
+    with pytest.raises(KeyfileError):
+        crypto.verify_file(enc, NEW_PASSWORD)
+    crypto.rekey_file(enc, enc, NEW_PASSWORD, PASSWORD, keyfile=keyfile)
+    assert not crypto.read_info(enc).needs_keyfile
+    assert crypto.verify_file(enc, PASSWORD).name == "plain.bin"
+
+
+def test_rekey_folder(tmp_path: Path) -> None:
+    folder = _make_folder(tmp_path)
+    expected = _tree(folder)
+    enc = tmp_path / "f.seal"
+    crypto.encrypt_file(folder, enc, PASSWORD)
+    crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD)
+    out = crypto.decrypt_file(enc, tmp_path / "restored", NEW_PASSWORD)
+    assert _tree(out.path) == expected
+
+
+def test_rekey_upgrades_v1_to_v2(tmp_path: Path) -> None:
+    v1 = tmp_path / "old.seal"
+    v1.write_bytes((FIXTURES / "v1-three-chunks.seal").read_bytes())
+    crypto.rekey_file(v1, v1, "fixture password 1", NEW_PASSWORD)
+    info = crypto.read_info(v1)
+    assert info.version == 2 and info.kdf_name == kdf.default_params().name
+    out = crypto.decrypt_file(v1, lambda m: tmp_path / m.name, NEW_PASSWORD)
+    assert out.path.name == "old"  # the name the v1 file would have decrypted to
+    assert out.path.read_bytes() == _data(2 * CHUNK_SIZE + 1234)
+
+
+def test_cancel_mid_rekey_changes_nothing(tmp_path: Path) -> None:
+    enc = _encrypt(tmp_path, _data(4 * CHUNK_SIZE))
+    original = enc.read_bytes()
+    cancel, progress = _cancel_after_first_chunk()
+    with pytest.raises(CancelledError):
+        crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD, progress=progress, cancel=cancel)
+    assert enc.read_bytes() == original and _no_temp_files(tmp_path)
