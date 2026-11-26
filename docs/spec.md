@@ -1,21 +1,22 @@
 # Seal: Project Specification
 
 ## 1. Project Overview
-Build a lightweight, cross-platform desktop GUI application named **Seal** using **Python**, **CustomTkinter** and the **`cryptography`** library. Seal encrypts and decrypts files with **authenticated encryption** (AES-256-GCM) and a password-derived key (scrypt).
+Build a lightweight, cross-platform desktop GUI application named **Seal** using **Python**, **CustomTkinter** and the **`cryptography`** library. Seal encrypts and decrypts files and folders with **authenticated encryption** (AES-256-GCM) and a key derived from a password (Argon2id, or scrypt), optionally combined with a keyfile. It also has a command-line interface.
 
 Goals:
-*   **Secure:** A wrong password, a tampered file or a truncated file is *always* detected. Seal never writes unverified plaintext to the final output path.
-*   **Simple:** One window, pick a file, enter a password, click one button.
+*   **Secure:** A wrong password or keyfile, a tampered file or a truncated file is *always* detected. Seal never writes unverified plaintext to the final output path.
+*   **Simple:** One window, pick a file or folder, enter a password, click one button.
 *   **Self-contained:** No dependency on system binaries (no `openssl` CLI). Works the same on Windows, macOS and Linux, and packages into a truly standalone executable.
+*   **Private by default:** The original name is stored inside the encrypted file, so the `.seal` file can have a random name that reveals nothing.
 
-Non-goals (out of scope for v1): folder encryption, multiple recipients / public-key encryption, secure deletion of the original file, compatibility with other tools' file formats.
+Non-goals: multiple recipients / public-key encryption, secure deletion of the original, compatibility with other tools' file formats, encrypting several separate files into one `.seal` in a single step (put them in a folder).
 
 ## 2. Technology Stack
-*   **Language:** Python 3.10 or higher.
-*   **GUI Framework:** CustomTkinter (`customtkinter>=5.2`).
-*   **Cryptography:** `cryptography>=42` — uses `cryptography.hazmat.primitives.ciphers.aead.AESGCM` and `cryptography.hazmat.primitives.kdf.scrypt.Scrypt`.
-*   **Standard Libraries:** `os`, `pathlib`, `struct`, `secrets`, `tempfile`, `threading`, `unicodedata`, `tkinter.filedialog`, `tkinter.messagebox`.
-*   **Development tools** (the `dev` extra): `pytest`, `ruff` (lint + format), `mypy` (strict), `pyinstaller`.
+*   **Language:** Python 3.10 or higher (folders need 3.10.12+, 3.11.4+ or 3.12+, for `tarfile`'s `data` filter).
+*   **GUI Framework:** CustomTkinter (`customtkinter>=5.2`), with `tkinterdnd2` for drag and drop.
+*   **Cryptography:** `cryptography>=42`: `AESGCM`, `Argon2id` (used when available: needs `cryptography>=44` built with OpenSSL 3.2+, which the official wheels are), and `Scrypt`.
+*   **Standard Libraries:** `hashlib`, `hmac`, `json`, `os`, `pathlib`, `secrets`, `shutil`, `struct`, `tarfile`, `tempfile`, `threading`, `unicodedata`, `tkinter`.
+*   **Development tools** (the `dev` extra): `pytest`, `ruff` (lint + format), `mypy` (strict), `pyinstaller`, `pillow` (icon generation only).
 
 All metadata, dependencies and tool settings live in `pyproject.toml` (build backend: `hatchling`). Runtime dependencies:
 ```
@@ -28,121 +29,134 @@ tkinterdnd2>=0.4     # drag and drop (optional at runtime: the app works if tkdn
 *These rules are non-negotiable and must be strictly followed in the code.*
 
 1.  **Authenticated encryption only.** Use AES-256-GCM via `AESGCM`. Never use CBC, CTR or any unauthenticated mode, and never implement crypto primitives by hand.
-2.  **Fresh randomness per file.** Generate a new 16-byte salt and a new 7-byte nonce prefix with `secrets.token_bytes()` (or `os.urandom()`) for every encryption. Never reuse a (key, nonce) pair.
-3.  **Authenticate the header.** The full file header is passed as associated data (AAD) to every chunk, so any change to the header (including KDF parameters) causes decryption to fail.
-4.  **Detect truncation and reordering.** Use the chunked scheme in §4.3: a per-chunk counter in the nonce and a "final chunk" flag. A file missing its last chunk, with chunks reordered, or with extra bytes appended must fail to decrypt.
-5.  **Never release unverified plaintext.** Decrypted data is written only to a temporary file. It is moved to the final path *only after every chunk, including the final one, has been authenticated*. On any failure, the temporary file is deleted.
-6.  **Validate untrusted headers.** When decrypting, reject KDF parameters or chunk sizes outside the allowed ranges in §4.2 *before* running the KDF, so a malicious file cannot make Seal use huge amounts of memory or CPU.
-7.  **Password handling.**
-    *   Password fields are masked (`show="•"`).
-    *   Never print, log or include the password (or derived key) in any error message, status text or exception string.
+2.  **Fresh randomness per file.** Generate a new 16-byte salt and a new 7-byte nonce prefix with `secrets.token_bytes()` for every encryption. Never reuse a (key, nonce) pair.
+3.  **Authenticate the header.** The full file header is passed as associated data (AAD) to every chunk (including the metadata block), so any change to the header causes decryption to fail.
+4.  **Detect truncation and reordering.** Use the chunked scheme in §4.4: a per-chunk counter in the nonce and a "final chunk" flag. A file missing its last chunk, with chunks reordered, or with extra bytes appended must fail to decrypt.
+5.  **Never release unverified plaintext.** Decrypted data is written only to a temporary file or folder next to the output. It is moved to the final path *only after every chunk, including the final one, has been authenticated*. On any failure or cancel, the temporary output is deleted.
+6.  **Validate untrusted headers.** When decrypting, reject KDF parameters, flags or chunk sizes outside the allowed ranges in §4.3 *before* running the KDF, so a malicious file cannot make Seal use huge amounts of memory or CPU.
+7.  **Treat decrypted names and archives as untrusted.** A name stored in a file is only used if it is a single, harmless path component (§4.5); otherwise a fallback name is used. Folder archives are extracted with `tarfile`'s `data` filter (no `..` escapes, no links pointing outside, no device files, no set-uid bits).
+8.  **Password and keyfile handling.**
+    *   Password fields are masked (`show="•"`). The command line never accepts a password as an argument (only a hidden prompt or `--password-stdin`).
+    *   Never print, log or include the password, keyfile contents or derived key in any error message, status text or exception string.
     *   Normalize the password with `unicodedata.normalize("NFC", ...)` before UTF-8 encoding, so the same password typed on different OSes derives the same key.
     *   Clear the password fields after a successful operation.
     *   Note: Python strings are immutable and cannot be reliably wiped from memory. Do not claim otherwise in comments; keep the password's lifetime as short as practical instead.
-8.  **Minimum password length:** 10 characters for encryption (enforced in the UI and in `encrypt_file`). Decryption accepts any non-empty password.
+9.  **Minimum password length:** 10 characters for encryption (enforced in the UI, CLI and `encrypt_file`). Decryption accepts any non-empty password.
 
-## 4. File Format (`.seal`, version 1)
+## 4. File Format (`.seal`)
 
-### 4.1. Layout
+New files are always written as **version 2**. Version 1 files (written by Seal 1.0) are still read; `tests/fixtures/v1-*.seal` must keep decrypting forever.
+
+### 4.1. Version 2 layout
 ```
-+-------------------+------------------------------------------------+
-| Header (36 bytes) | Chunk 0 | Chunk 1 | ... | Chunk N (final)      |
-+-------------------+------------------------------------------------+
++-------------------+--------------------------+---------------------------------------------+
+| Header (42 bytes) | Metadata (1024 + 16 tag) | Chunk 1 | Chunk 2 | ... | Chunk N (final)   |
++-------------------+--------------------------+---------------------------------------------+
 ```
 
-All integers are big-endian.
+All integers are big-endian. `struct` format `">4sBBB8s16s7sI"`.
 
-| Offset | Size | Field           | Value (v1)                                   |
-|-------:|-----:|-----------------|----------------------------------------------|
-| 0      | 4    | `magic`         | `b"SEAL"`                                    |
-| 4      | 1    | `version`       | `1`                                          |
-| 5      | 1    | `kdf_id`        | `1` = scrypt                                 |
-| 6      | 1    | `scrypt_log2_n` | `17` (N = 2^17)                              |
-| 7      | 1    | `scrypt_r`      | `8`                                          |
-| 8      | 1    | `scrypt_p`      | `1`                                          |
-| 9      | 16   | `salt`          | random                                       |
-| 25     | 7    | `nonce_prefix`  | random                                       |
-| 32     | 4    | `chunk_size`    | `65536` (plaintext bytes per chunk)          |
+| Offset | Size | Field          | Value                                                         |
+|-------:|-----:|----------------|---------------------------------------------------------------|
+| 0      | 4    | `magic`        | `b"SEAL"`                                                     |
+| 4      | 1    | `version`      | `2`                                                           |
+| 5      | 1    | `flags`        | bit 0: a keyfile is required; other bits must be 0            |
+| 6      | 1    | `kdf_id`       | `1` = scrypt, `2` = Argon2id                                  |
+| 7      | 8    | `kdf_params`   | per KDF, zero-padded (below)                                  |
+| 15     | 16   | `salt`         | random                                                        |
+| 31     | 7    | `nonce_prefix` | random                                                        |
+| 38     | 4    | `chunk_size`   | `65536` (plaintext bytes per content chunk)                   |
 
-Use `struct` with format `">4sBBBBB16s7sI"` (size 36) to pack/unpack the header.
+`kdf_params`:
+*   Argon2id (`kdf_id = 2`): `memory_kib` (uint32), `iterations` (uint8), `lanes` (uint8), 2 zero bytes. Default for new files: 256 MiB, 3 iterations, 4 lanes.
+*   scrypt (`kdf_id = 1`): `log2_n`, `r`, `p` (uint8 each), 5 zero bytes. Default (only when Argon2id is unavailable): `log2_n = 17`, `r = 8`, `p = 1`.
 
-### 4.2. Validation ranges on decrypt
+### 4.2. Version 1 layout (read-only)
+36-byte header `">4sBBBBB16s7sI"`: `magic`, `version = 1`, `kdf_id = 1` (scrypt), `log2_n`, `r`, `p`, `salt` (16), `nonce_prefix` (7), `chunk_size`. No flags, no keyfile, no metadata block; content chunks start at index 0. The output name is derived from the file name (§5.2).
+
+### 4.3. Validation on decrypt (before any expensive work)
 Reject the file with a clear error if any of these fail:
-*   `magic == b"SEAL"` — otherwise "This is not a Seal file."
-*   `version == 1` — otherwise "This file was made by a newer version of Seal."
-*   `kdf_id == 1`
-*   `14 <= scrypt_log2_n <= 20`, `1 <= scrypt_r <= 16`, `1 <= scrypt_p <= 4`
-*   scrypt memory `128 * N * r` must not exceed 1 GiB (the ranges above alone would allow 2 GiB)
-*   `1024 <= chunk_size <= 16 * 1024 * 1024`
-*   File is at least `36 + 16` bytes long (header + one empty final chunk's tag).
+*   `magic == b"SEAL"`, otherwise "This is not a Seal file."
+*   `version` is 1 or 2, otherwise "This file was made by a newer version of Seal."
+*   v2: no unknown `flags` bits; padding bytes in `kdf_params` are zero.
+*   scrypt: `14 <= log2_n <= 20`, `1 <= r <= 16`, `1 <= p <= 4`, and memory `128 * N * r <= 1 GiB`.
+*   Argon2id: `8 MiB <= memory <= 1 GiB`, `1 <= iterations <= 10`, `1 <= lanes <= 16`. If this installation lacks Argon2id, say so (update `cryptography`).
+*   `1024 <= chunk_size <= 16 MiB`.
+*   A keyfile is given if `flags` says one is required (otherwise: "This file needs its keyfile.").
 
-### 4.3. Key derivation and chunk encryption
-*   **Key:** `Scrypt(salt=salt, length=32, n=2**log2_n, r=r, p=p).derive(normalized_password_bytes)`.
-*   **Chunks:** Split the plaintext into chunks of `chunk_size` bytes. The last chunk may be shorter, and may be **empty** (an empty input file produces exactly one empty final chunk). Every file has exactly one final chunk.
-*   **Nonce (12 bytes) for chunk `i`:** `nonce_prefix (7) || i as uint32 big-endian (4) || last_flag (1)`, where `last_flag` is `0x01` for the final chunk and `0x00` otherwise. Abort if `i` would exceed `2**32 - 1`.
-*   **Ciphertext chunk:** `AESGCM(key).encrypt(nonce, chunk_plaintext, header_bytes)` → `len(chunk_plaintext) + 16` bytes (the 16-byte GCM tag is appended by the library).
-*   **Decrypting:** Read ciphertext in blocks of `chunk_size + 16`. To know whether a block is the final one, read one block ahead: a block is final if it is followed by EOF. A non-final block must be exactly `chunk_size + 16` bytes. Decrypt each block with the matching nonce. Any `cryptography.exceptions.InvalidTag` → authentication failure.
-*   Because the final flag is in the nonce, removing trailing chunks or appending data makes the last block fail authentication.
+### 4.4. Keys and chunk encryption
+*   **KDF input:** the NFC-normalized password as UTF-8. With a keyfile: `HMAC-SHA256(key = SHA-256(keyfile contents), msg = password bytes)`. Both are needed, and every guess still costs a full KDF run. Keyfiles must be non-empty; any file works (a photo, random bytes).
+*   **Key:** the KDF from the header, 32 bytes of output.
+*   **Nonce (12 bytes) for chunk `i`:** `nonce_prefix (7) || i as uint32 (4) || last_flag (1)`, `last_flag = 0x01` only for the final content chunk. Abort if `i` would exceed `2**32 - 1`.
+*   **Metadata block (v2):** chunk index 0, never final; 1024 bytes of plaintext + 16-byte tag.
+*   **Content chunks:** v2 starts at index 1 (v1 at 0). Each is `AESGCM(key).encrypt(nonce, chunk, header_bytes)`; every chunk but the last is exactly `chunk_size` bytes of plaintext. The last may be shorter or empty (an empty file has one empty final chunk). Every file has exactly one final chunk.
+*   **Decrypting:** read blocks of `chunk_size + 16`, one block ahead: a block is final if EOF follows it. Any `InvalidTag` → authentication failure. After the consumer (file copy or tar reader) is done, keep reading until the final chunk has been verified, so truncation is always detected.
 
-### 4.4. Error messages
-A failure on chunk 0 usually means a wrong password, but Seal cannot tell that apart from corruption, so use one message for both: **"Wrong password, or the file is damaged or has been modified."**
+### 4.5. Metadata block (v2)
+1024 bytes: a 2-byte length, then UTF-8 JSON `{"kind": "file" | "folder", "name": "<original name>"}`, then zero padding. The fixed size hides the length of the original name.
+
+On decrypt the name is accepted only if it is non-empty, not `.` or `..`, at most 255 bytes, and has no `/`, `\` or control characters; otherwise the v1 rule (§5.2) supplies a fallback name. On Windows, characters Windows doesn't allow (`:*?"<>|`) are replaced with `_`.
+
+A `"folder"` holds a tar archive (PAX format) of the folder's contents, streamed through the encryptor (no unencrypted archive is ever written to disk). Regular files, folders and hard links are stored; symbolic links and special files are skipped and counted.
+
+### 4.6. Error messages
+A failure on the metadata block (or v1's first chunk) usually means a wrong password, but Seal cannot tell that apart from corruption, so one message covers both: **"Wrong password, or the file is damaged or has been modified."** For files that need a keyfile: **"Wrong password or keyfile, or the file is damaged or has been modified."**
 
 ## 5. Core Functional Requirements
 
-### 5.1. Encryption Flow
-1. User selects an input file (e.g., `report.pdf`).
-2. Seal suggests the output path `report.pdf.seal` (user can change it).
-3. User enters and confirms a password (min 10 characters, must match).
-4. Seal streams the file through `encrypt_file` into a temp file next to the output, then atomically moves it into place.
-5. **The original file is kept.** The success message says so: "Encrypted to report.pdf.seal. The original file was not deleted."
+### 5.1. Encryption flow
+1. User selects a file or a folder.
+2. Seal suggests the output: `report.pdf.seal` / `Photos.seal` next to it, or, with **Hide file name**, a random name like `k7m2xq9fhd.seal` (10 characters, no look-alike letters).
+3. Optionally, user chooses a keyfile.
+4. User enters and confirms a password (min 10 characters, must match).
+5. Seal streams the data through `encrypt_file` into a temp file next to the output, then atomically moves it into place.
+6. **The original is kept.** The success message says so ("The original file/folder was not deleted."), notes skipped links, and reminds the user to keep the keyfile safe if one was used.
 
-### 5.2. Decryption Flow
-1. User selects an encrypted file (e.g., `report.pdf.seal`).
-2. Seal checks the header (magic bytes, not the extension) and shows a friendly error if it is not a Seal file.
-3. Seal suggests the output path:
-    *   If the name ends in `.seal`: strip it (`report.pdf.seal` → `report.pdf`).
-    *   Otherwise: append `.decrypted` (`backup.bin` → `backup.bin.decrypted`).
-4. User enters the password.
-5. Seal decrypts into a temp file; only after full authentication is it moved to the final path.
+### 5.2. Decryption flow
+1. User selects a `.seal` file. Seal checks the header (magic bytes, not the extension) and says if it is not a Seal file or needs a keyfile.
+2. The output is a **folder** (default: the `.seal` file's folder). The name comes from inside the file once the password is verified. In the GUI it is numbered instead of overwriting (`report (1).pdf`, `Photos (1)`); the CLI refuses to replace a file without `--force` and never merges into an existing folder.
+3. v1 files (no metadata): name = file name without `.seal`, or `<name>.decrypted` if it doesn't end in `.seal`.
+4. Seal decrypts into a temp file or folder; only after full authentication is it moved to the final path.
 
-### 5.3. Output path rules (both modes)
-*   Output path must never resolve (`Path.resolve()`) to the same file as the input. Show an error if it does.
-*   Input must be an existing regular file (not a directory).
-*   If the output already exists, ask with `messagebox.askyesno` **on the main thread before starting the worker**. Because of the temp-file approach, the existing file stays untouched if the operation fails.
-*   Encrypting a file that already looks like a Seal file (valid magic bytes): ask "This file already appears to be encrypted with Seal. Encrypt it again?"
+### 5.3. Output path rules
+*   Encrypt: the output must not be the input, must not be a folder, its folder must exist, and it must not be inside the folder being encrypted. If it already exists, ask with `messagebox.askyesno` **on the main thread before starting the worker** (unless the user just chose it in the native "Save as" dialog, which asks itself).
+*   Encrypting a file that already looks like a Seal file: ask "This file already appears to be encrypted with Seal. Encrypt it again?"
+*   Decrypt (GUI): never overwrites; numbers the name instead. Decrypt (CLI): see §5.2.
 
 ### 5.4. Atomic write procedure
-1. Create the temp file with `tempfile.NamedTemporaryFile(dir=output.parent, prefix=".seal-", suffix=".tmp", delete=False)` (same directory, so `os.replace` is atomic and never crosses filesystems).
-2. Write all data, `flush()`, then `os.fsync(fileno)`.
-3. `os.replace(temp_path, output_path)`.
-4. On *any* exception: close and delete the temp file (`try/finally`), then re-raise.
+1. Files: `tempfile.NamedTemporaryFile(dir=output.parent, prefix=".seal-", suffix=".tmp", delete=False)`; write, `flush()`, `os.fsync()`, then `os.replace(temp, output)`.
+2. Folders: `tempfile.mkdtemp(dir=output.parent, prefix=".seal-", suffix=".tmp")`; extract into it, then `os.rename(temp, output)` (output must not exist).
+3. On *any* exception (including cancel and Ctrl-C): delete the temp file or folder, then re-raise.
 
 ## 6. UI/UX Specifications (CustomTkinter)
 
 ### 6.1. Window Configuration
 *   **Title:** "Seal"
-*   **Minimum size:** 480x460 pixels.
+*   **Minimum size:** 500x600 pixels.
 *   **Theme:** Follow the system theme: `ctk.set_appearance_mode("system")`.
 
 ### 6.2. Layout (top to bottom, using `grid`)
 1.  **Header:** Title "Seal", subtitle "Secure File Encryption".
-2.  **Mode selector:** `CTkSegmentedButton` with "Encrypt" / "Decrypt". Switching mode clears the status, updates the button text, shows/hides Confirm Password and re-suggests the output path if an input is selected.
-3.  **Input file:** read-only `CTkEntry` + "Browse…" button (`filedialog.askopenfilename`).
-4.  **Output file:** read-only `CTkEntry` + "Change…" button (`filedialog.asksaveasfilename`, prefilled with the suggested path).
-5.  **Password section:**
+2.  **Mode selector:** `CTkSegmentedButton` with "Encrypt" / "Decrypt". Switching mode clears the status, updates labels and the button, shows/hides encrypt-only widgets and re-suggests the output.
+3.  **Input:** read-only `CTkEntry` + "File…" (`askopenfilename`) and "Folder…" (`askdirectory`) buttons. A tip below mentions drag and drop (only if tkdnd loaded).
+4.  **Output:** label "Save as" (encrypt: a `.seal` file, "Change…" opens `asksaveasfilename`) or "Save to" (decrypt: a folder, "Change…" opens `askdirectory`).
+5.  **Options:**
+    *   "Keyfile": read-only entry + "Choose…" and "Clear". In Encrypt mode a hint explains it is optional and must be kept.
+    *   "Hide the file name (save under a random name)" checkbox, Encrypt mode only; toggling it re-suggests the output.
+6.  **Password section:**
     *   "Password" `CTkEntry` (`show="•"`) with a "Show"/"Hide" button that toggles masking of both password fields (reset to hidden after each success).
-    *   "Confirm password" `CTkEntry` (`show="•"`), visible in Encrypt mode only.
-    *   In Encrypt mode: a strength label ("Too short (n/10)", "Strength: Weak/Fair/Strong", from `seal.strength`) and a hint label: "At least 10 characters. A passphrase of several words is best."
-6.  **Action area:**
-    *   Primary `CTkButton`, text "Encrypt" or "Decrypt" depending on mode. Disabled until an input file, output path and password (and confirmation in Encrypt mode) are filled. While an operation runs it becomes "Cancel" (then "Cancelling…").
-    *   `CTkProgressBar` in **determinate** mode (0.0–1.0, based on bytes processed / total), hidden until an operation starts. Show it in indeterminate mode during key derivation (scrypt takes ~0.5 s), then switch to determinate.
-7.  **Status label:** shows success (green), info (normal color) or error (red) messages, with wrapping enabled.
-8.  **Reveal button:** after a success, "Show in Finder" / "Show in Explorer" / "Open folder" (per OS) reveals the output file. Hidden again when the mode, file or operation changes.
+    *   "Confirm password" `CTkEntry` (`show="•"`), Encrypt mode only.
+    *   In Encrypt mode: a strength label ("Too short (n/10)", "Strength: Weak/Fair/Strong", from `seal.strength`) and a hint: "At least 10 characters. A passphrase of several words is best."
+7.  **Action area:**
+    *   Primary `CTkButton`, "Encrypt" or "Decrypt". Disabled until an input, output and password (and confirmation in Encrypt mode) are filled. While an operation runs it becomes "Cancel" (then "Cancelling…").
+    *   `CTkProgressBar`: indeterminate during key derivation, then determinate (bytes processed / total). Hidden when idle.
+8.  **Status label:** success (green), info (normal color) or error (red) messages, wrapped.
+9.  **Reveal button:** after a success, "Show in Finder" / "Show in Explorer" / "Open folder" (per OS) reveals the result. Hidden again when the mode, input or operation changes.
 
-Choosing a file (Browse, or a file passed on the command line) switches the mode automatically: Decrypt for Seal files (by content), Encrypt otherwise.
+Choosing an input (buttons, drag and drop, a path on the command line, or macOS "Open With"/double-click) switches the mode automatically: Decrypt for Seal files (by content), Encrypt for anything else, including folders. If the chosen Seal file needs a keyfile, the status says so.
 
 ### 6.3. Busy state
-While an operation runs, disable **all** inputs: mode selector, both Browse/Change buttons, password fields and the Show/Hide button. The action button stays enabled as "Cancel". Re-enable everything when the operation finishes (success, failure or cancel).
+While an operation runs, disable **all** inputs: mode selector, File/Folder/Change buttons, keyfile buttons, the hide-name checkbox, password fields and the Show/Hide button. The action button stays enabled as "Cancel". Drops and "Open With" requests are refused with a message. Re-enable everything when the operation finishes (success, failure or cancel).
 
 ## 7. Architecture & Code Structure
 
@@ -167,8 +181,15 @@ seal/
 │   ├── __init__.py         # __version__ (single source of the version number)
 │   ├── __main__.py         # `python -m seal ...`, same as the `seal` command
 │   ├── cli.py              # `seal encrypt|decrypt ...`; opens the GUI when there is no command
-│   ├── crypto.py           # file format + encrypt/decrypt + shared input checks; no UI imports
-│   ├── paths.py            # output file naming (shared by CLI and GUI)
+│   ├── crypto/             # no UI imports anywhere in this package
+│   │   ├── __init__.py     # the public API (re-exported from api.py, errors.py, format.py)
+│   │   ├── api.py          # encrypt_file, decrypt_file, read_info, shared input checks
+│   │   ├── errors.py       # exceptions with user-safe messages
+│   │   ├── kdf.py          # password (+ keyfile) -> key: Argon2id, scrypt; parameter limits
+│   │   ├── format.py       # headers (v1, v2), metadata block, safe names
+│   │   ├── stream.py       # chunked AES-GCM file objects, atomic file/folder output
+│   │   └── archive.py      # folders as streamed tar archives
+│   ├── paths.py            # output naming: .seal names, random names, numbered names
 │   ├── strength.py         # password strength estimate
 │   ├── platform.py         # OS-specific code (reveal in Finder/Explorer)
 │   ├── assets/             # icon.png, icon.ico (window icon)
@@ -177,6 +198,8 @@ seal/
 │       ├── app.py          # SealApp: widgets and wiring only (incl. drag and drop, macOS open-file)
 │       └── logic.py        # Mode enum, mode detection, input validation, dropped-file rules
 └── tests/
+    ├── conftest.py         # cheapest KDF settings for new files, so tests run fast
+    ├── fixtures/           # v1 sample files that must keep decrypting
     ├── test_crypto.py
     ├── test_strength.py
     ├── test_cli.py
@@ -186,41 +209,53 @@ seal/
 Rules for keeping it maintainable:
 *   Anything that can be decided without a window goes in `gui/logic.py` (or a non-GUI module) and gets a test. `app.py` only reads widgets, calls those functions and shows the results.
 *   OS-specific code goes in `platform.py`, never inline in the GUI.
-*   Input rules live once, in `crypto.check_paths` / `crypto.check_new_password`; the GUI calls them through `gui.logic.validate_job`.
-*   Split `crypto.py` into a `crypto/` package (format, KDF, streaming) when format v2 arrives, not before.
+*   Input rules live once, in `crypto.check_encrypt_paths` / `check_decrypt_input` / `check_keyfile` / `check_new_password`; the GUI calls them through `gui.logic.validate_job`, the CLI directly.
+*   Inside `crypto/`, dependencies point one way: `api` → `archive`/`stream`/`format`/`kdf` → `errors`. Other code imports from `seal.crypto` only, never from its modules (tests excepted).
+*   A new file format version gets new fixtures in `tests/fixtures/`, and existing fixtures are never regenerated.
 *   `ruff check`, `ruff format --check`, `mypy` and `pytest` must all pass before merging.
 
-### 7.1. `seal/crypto.py` (backend)
-Public API:
+### 7.1. `seal/crypto/` (backend)
+Public API (`from seal import crypto`):
 ```python
 class SealError(Exception): ...                 # base class; message is user-safe
 class NotASealFileError(SealError): ...
 class UnsupportedVersionError(SealError): ...
 class InvalidHeaderError(SealError): ...
-class AuthenticationError(SealError): ...       # wrong password / tampered / truncated
+class AuthenticationError(SealError): ...       # wrong password/keyfile, tampered, truncated
 class WeakPasswordError(SealError): ...
+class KeyfileError(SealError): ...              # keyfile missing, unreadable, empty or required
 class CancelledError(SealError): ...            # cancelled; nothing was written
 
-MIN_PASSWORD_LENGTH = 10
+class Kind(Enum): FILE, FOLDER
+@dataclass class Metadata: kind: Kind; name: str
+@dataclass class FileInfo: version: int; needs_keyfile: bool; kdf_name: str
+@dataclass class Result: path: Path; kind: Kind; skipped: int = 0
 
+MIN_PASSWORD_LENGTH = 10
 ProgressCallback = Callable[[int, int], None]   # (bytes_done, bytes_total)
+OutputChooser = Callable[[Metadata], Path]      # picks the output once the name is known
 
 def is_seal_file(path: Path) -> bool: ...
-def check_paths(in_path: Path, out_path: Path) -> None: ...      # raises SealError
-def check_new_password(password: str) -> None: ...               # raises WeakPasswordError
-def encrypt_file(in_path: Path, out_path: Path, password: str,
+def read_info(path: Path) -> FileInfo: ...                        # header only, no password
+def check_new_password(password: str) -> None: ...
+def check_encrypt_paths(in_path: Path, out_path: Path) -> None: ...
+def check_decrypt_input(in_path: Path) -> None: ...
+def check_keyfile(keyfile: Path | None) -> None: ...
+def encrypt_file(in_path: Path, out_path: Path, password: str, *,
+                 keyfile: Path | None = None,
                  progress: ProgressCallback | None = None,
-                 cancel: threading.Event | None = None) -> None: ...
-def decrypt_file(in_path: Path, out_path: Path, password: str,
+                 cancel: threading.Event | None = None) -> Result: ...
+def decrypt_file(in_path: Path, output: Path | OutputChooser, password: str, *,
+                 keyfile: Path | None = None,
                  progress: ProgressCallback | None = None,
-                 cancel: threading.Event | None = None) -> None: ...
+                 cancel: threading.Event | None = None) -> Result: ...
 ```
-*   `progress(0, total)` is called right after key derivation, then after each chunk.
-*   `cancel` is checked before each chunk; when set, the function raises `CancelledError` and the atomic writer deletes its temp file.
-*   Stream the file in chunks; never read the whole file into memory.
-*   Both functions use the atomic write procedure in §5.4 internally.
-*   Raise only `SealError` subclasses for expected failures. Wrap `OSError` into a `SealError` with a friendly message (e.g., "Could not read the input file: permission denied.") that never includes the password.
-*   Constants for v1 parameters live at module top (`MAGIC`, `VERSION`, `SCRYPT_LOG2_N`, `CHUNK_SIZE`, etc.). Decryption always uses the values from the file header (after validation), never the constants, so future versions can change defaults without breaking old files.
+*   `in_path` for `encrypt_file` may be a file or a folder.
+*   `decrypt_file` calls an `OutputChooser` only after the password is verified and before anything is written, so callers can name the output after the original.
+*   `progress(0, total)` is called right after key derivation, then as data is processed.
+*   `cancel` is checked before each chunk; when set, the function raises `CancelledError` and the temp output is deleted.
+*   Raise only `SealError` subclasses for expected failures; `OSError` is wrapped into a `SealError` with a friendly message that never includes the password.
+*   Decryption always uses the parameters from the file header (after validation), never the defaults, so defaults can change without breaking old files.
 
 ### 7.2. `seal/gui/app.py` (UI)
 *   `class SealApp(ctk.CTk)` holds widgets and state (`mode: Mode`, `busy`, `cancel_event`, `worker`), with `_build_ui()`, `_set_mode()`, `_select_input()`, `_browse_input()`, `_choose_output()`, `_update_action_state()`, `_on_action()`, `_request_cancel()`, `_set_busy(bool)`, `_on_done(...)`, `_on_close()`.
@@ -246,21 +281,26 @@ def decrypt_file(in_path: Path, out_path: Path, password: str,
 10. **Large files (multi-GB):** memory stays flat thanks to streaming; progress bar moves smoothly.
 
 ## 9. Tests (pytest)
-`tests/test_crypto.py` covers the format, `tests/test_strength.py` the strength estimate, and `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`). Use `tmp_path`. For speed, allow tests to monkeypatch `SCRYPT_LOG2_N` down to 14 for encryption (decryption reads it from the header). Cover:
-*   Round-trip for sizes `0`, `1`, `CHUNK_SIZE - 1`, `CHUNK_SIZE`, `CHUNK_SIZE + 1`, `3 * CHUNK_SIZE + 7`.
+`tests/test_crypto.py` covers the format, `tests/test_cli.py` the command line, `tests/test_strength.py` the strength estimate, and `tests/test_gui_logic.py` the GUI decisions (output names, mode detection, `validate_job`). Use `tmp_path`. `tests/conftest.py` sets the cheapest allowed KDF settings for new files. Cover:
+*   Round-trip for sizes `0`, `1`, `CHUNK_SIZE - 1`, `CHUNK_SIZE`, `CHUNK_SIZE + 1`, `3 * CHUNK_SIZE + 7`; folders (nested, empty folders, empty files, Unicode names).
 *   Unicode password round-trip, including NFC vs NFD forms of the same password.
-*   Wrong password → `AuthenticationError`, and the output path does not exist.
-*   Flip one byte in the header, the first chunk and the last chunk → each fails.
-*   Remove the final chunk; append extra bytes; swap two chunks → each fails.
-*   Bad magic → `NotASealFileError`; version `2` → `UnsupportedVersionError`; `scrypt_log2_n = 30` → `InvalidHeaderError` (and the KDF is never called).
-*   Existing output file is left unchanged after a failed decrypt.
+*   Wrong password → `AuthenticationError`, the output chooser is never called, and nothing is written.
+*   Flip one byte in the header, the metadata block, the first chunk and the last chunk → each fails.
+*   Remove the final chunk; leave only the metadata; append extra bytes; swap two chunks → each fails.
+*   Bad magic → `NotASealFileError`; version `3` or unknown flags → `UnsupportedVersionError`; oversized KDF parameters → `InvalidHeaderError` (and the KDF is never called).
+*   Names: original name restored after renaming the `.seal` file; equal file sizes for short and long names; unsafe stored names (`../x`, `/etc/passwd`, `a\b`, `..`, empty, NUL) replaced by the fallback.
+*   Archives: `..` members rejected with no output and no temp folder left; absolute members end up inside the output; symlinks skipped and counted; truncated archives fail and clean up.
+*   Keyfiles: round trip; missing → `KeyfileError`; wrong → `AuthenticationError`; empty or nonexistent keyfiles rejected; ignored for files that don't need one.
+*   scrypt fallback when Argon2id is unavailable.
+*   v1 fixtures still decrypt to the recorded SHA-256.
+*   Existing output file is left unchanged after a failed decrypt; folder outputs must not exist.
 *   Short password → `WeakPasswordError`.
 *   Two encryptions of the same file with the same password produce different ciphertext.
-*   Cancelling mid-encrypt or mid-decrypt leaves no output and no temp file, and an existing output file unchanged.
+*   Cancelling mid-encrypt, mid-decrypt or mid-folder-decrypt leaves no output and no temp file, and an existing output file unchanged.
 
 ## 10. Step-by-Step Execution Guide for the AI
 1.  **Setup:** `pip install -e ".[dev]"`.
-2.  **`src/seal/crypto.py`:** constants, exceptions, header pack/unpack + validation, key derivation, streaming `encrypt_file` / `decrypt_file` with the atomic write procedure.
+2.  **`src/seal/crypto/`:** errors, KDFs with parameter validation, header and metadata format, chunked streams with atomic output, folder archives, then the public API in `api.py`.
 3.  **`tests/test_crypto.py`:** all tests in §9. They must pass.
 4.  **`src/seal/gui/`:** `logic.py` (pure, tested) and `app.py` (`SealApp` UI per §6, validation per §8, worker thread and `after()` callbacks per §7.3).
 5.  **Entry points:** `src/seal/__main__.py`, the `seal` command in `pyproject.toml`, and `packaging/launcher.py` for PyInstaller.

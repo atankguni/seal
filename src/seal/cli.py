@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TextIO
 
 from seal import __version__, crypto, strength
-from seal.paths import decrypted_name, encrypted_name
+from seal.paths import encrypted_name, random_name
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -45,18 +45,42 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"seal {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    for name, help_text in (
-        ("encrypt", "encrypt a file to FILE.seal"),
-        ("decrypt", "decrypt a .seal file"),
-    ):
-        cmd = sub.add_parser(
-            name, help=help_text, description=help_text[0].upper() + help_text[1:] + "."
-        )
-        cmd.add_argument("file", type=Path, help="the file to " + name)
+    enc = sub.add_parser(
+        "encrypt",
+        help="encrypt a file or folder to NAME.seal",
+        description="Encrypt a file or folder. The original name is stored inside, encrypted.",
+    )
+    enc.add_argument("path", type=Path, help="the file or folder to encrypt")
+    enc.add_argument(
+        "-o", "--output", type=Path, help="the .seal file to write (default: PATH.seal)"
+    )
+    enc.add_argument(
+        "--hide-name",
+        action="store_true",
+        help="save under a random name next to PATH, so the name reveals nothing",
+    )
+
+    dec = sub.add_parser(
+        "decrypt",
+        help="decrypt a .seal file",
+        description="Decrypt a .seal file, restoring its original name next to it.",
+    )
+    dec.add_argument("path", type=Path, help="the .seal file to decrypt")
+    dec.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="where to write the result (default: the original name, next to PATH); "
+        "for a folder, the folder to create",
+    )
+
+    for cmd in (enc, dec):
         cmd.add_argument(
-            "-o", "--output", type=Path, help="where to write the result (default: next to FILE)"
+            "-f", "--force", action="store_true", help="replace the output file if it exists"
         )
-        cmd.add_argument("-f", "--force", action="store_true", help="overwrite OUTPUT if it exists")
+        cmd.add_argument(
+            "-k", "--keyfile", type=Path, help="a keyfile, needed in addition to the password"
+        )
         cmd.add_argument(
             "--password-stdin",
             action="store_true",
@@ -131,30 +155,75 @@ def _progress_printer(label: str, args: argparse.Namespace) -> crypto.ProgressCa
 
 
 def _run(args: argparse.Namespace) -> None:
-    encrypting = args.command == "encrypt"
-    in_path: Path = args.file
-    out_path: Path = args.output or (
-        encrypted_name(in_path) if encrypting else decrypted_name(in_path)
-    )
+    if args.command == "encrypt":
+        _encrypt(args)
+    else:
+        _decrypt(args)
 
-    crypto.check_paths(in_path, out_path)
-    if not encrypting and not crypto.is_seal_file(in_path):
-        raise crypto.NotASealFileError("This is not a Seal file.")
-    if encrypting and crypto.is_seal_file(in_path) and not args.force:
+
+def _encrypt(args: argparse.Namespace) -> None:
+    in_path: Path = args.path
+    if args.output and args.hide_name:
+        raise CliError("Use either --output or --hide-name, not both.")
+    if args.output:
+        out_path: Path = args.output
+    elif args.hide_name:
+        out_path = in_path.parent / random_name()
+    else:
+        out_path = encrypted_name(in_path)
+
+    crypto.check_keyfile(args.keyfile)
+    crypto.check_encrypt_paths(in_path, out_path)
+    if in_path.is_file() and crypto.is_seal_file(in_path) and not args.force:
         raise CliError("This file is already encrypted with Seal. Use --force to encrypt it again.")
     if out_path.exists() and not args.force:
         raise CliError(f"{out_path} already exists. Use --force to replace it.")
 
     # Ask for the password only after the cheap checks, so a typo in the
     # file name doesn't cost the user a password prompt.
-    password = _get_password(args, encrypting)
+    password = _get_password(args, encrypting=True)
+    result = crypto.encrypt_file(
+        in_path,
+        out_path,
+        password,
+        keyfile=args.keyfile,
+        progress=_progress_printer("Encrypting", args),
+    )
+    what = "folder" if result.kind is crypto.Kind.FOLDER else "file"
+    _say(f"Encrypted to {result.path}. The original {what} was not deleted.", args)
+    if result.skipped:
+        _say(f"Skipped {result.skipped} symbolic link(s) or special file(s).", args)
+    if args.keyfile:
+        _say("Keep the keyfile safe: it's needed to decrypt.", args)
 
-    if encrypting:
-        crypto.encrypt_file(in_path, out_path, password, _progress_printer("Encrypting", args))
-        _say(f"Encrypted to {out_path}. The original file was not deleted.", args)
-    else:
-        crypto.decrypt_file(in_path, out_path, password, _progress_printer("Decrypting", args))
-        _say(f"Decrypted to {out_path}.", args)
+
+def _decrypt(args: argparse.Namespace) -> None:
+    in_path: Path = args.path
+    crypto.check_keyfile(args.keyfile)
+    crypto.check_decrypt_input(in_path)
+    if crypto.read_info(in_path).needs_keyfile and args.keyfile is None:
+        raise CliError("This file needs its keyfile. Give it with --keyfile.")
+    password = _get_password(args, encrypting=False)
+
+    def choose(meta: crypto.Metadata) -> Path:
+        # Called once the password is verified and the original name is known.
+        target: Path = args.output or in_path.parent / meta.name
+        if target.exists():
+            if meta.kind is crypto.Kind.FOLDER:
+                raise CliError(f"{target} already exists. Choose another location with -o.")
+            if not args.force:
+                raise CliError(f"{target} already exists. Use --force to replace it.")
+        return target
+
+    result = crypto.decrypt_file(
+        in_path,
+        choose,
+        password,
+        keyfile=args.keyfile,
+        progress=_progress_printer("Decrypting", args),
+    )
+    what = "folder " if result.kind is crypto.Kind.FOLDER else ""
+    _say(f"Decrypted {what}to {result.path}.", args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

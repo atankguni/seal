@@ -17,7 +17,16 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - App icon, and a PyInstaller build (`packaging/seal.spec`) that registers `.seal` files on macOS.
 - Linux desktop entry and `.seal` MIME type (`packaging/linux/install.sh`).
 
+- **File format version 2** (Seal 1.0 files still decrypt):
+  - Folders: encrypted as one `.seal` file (a tar archive streamed through the encryption; never written unencrypted) and restored safely.
+  - The original name is stored inside, encrypted, in a fixed-size block. "Hide the file name" / `--hide-name` saves under a random name; decrypting restores the real one.
+  - Argon2id key derivation (256 MiB, 3 iterations, 4 lanes) for new files, falling back to scrypt where Argon2id isn't available.
+  - Optional keyfile, needed together with the password.
+- GUI: File…/Folder… buttons, Keyfile option, "Hide the file name" option; decrypting saves into a folder under the original name and numbers it rather than overwriting.
+- CLI: folders, `--hide-name`, `-k/--keyfile`; `decrypt` restores the original name next to the file.
+
 ### Changed
+- `seal.crypto` is now a package (`api`, `errors`, `kdf`, `format`, `stream`, `archive`); `encrypt_file`/`decrypt_file` take keyword-only options and return a `Result`; `decrypt_file` accepts a function that picks the output once the original name is known.
 - Project restructured: `src/` layout, `pyproject.toml`, GUI code in `seal.gui`, OS-specific code in `seal.platform`, docs in `docs/`.
 - Input checks are shared between the GUI and the crypto layer (`crypto.check_paths`, `crypto.check_new_password`).
 

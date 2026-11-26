@@ -7,13 +7,9 @@ from pathlib import Path
 import pytest
 
 from seal import cli, crypto
+from seal.crypto import stream
 
 PASSWORD = "correct horse battery"
-
-
-@pytest.fixture(autouse=True)
-def fast_kdf(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(crypto, "SCRYPT_LOG2_N", 14)
 
 
 def run(monkeypatch: pytest.MonkeyPatch, args: list[str], stdin: str = "") -> int:
@@ -130,7 +126,8 @@ def test_interrupt_leaves_nothing(
     def interrupted(*args: object, **kwargs: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(crypto, "_derive_key", interrupted)
+    # Ctrl-C while chunks are being written, i.e. after the temp file exists.
+    monkeypatch.setattr(stream.ChunkEncryptor, "_emit", interrupted)
     args = ["encrypt", str(doc), "--password-stdin", "-q"]
     assert run(monkeypatch, args, PASSWORD) == cli.EXIT_INTERRUPTED
     assert not doc.with_name("doc.txt.seal").exists()
@@ -145,3 +142,86 @@ def test_no_command_opens_the_app(monkeypatch: pytest.MonkeyPatch, argv: list[st
     monkeypatch.setitem(sys.modules, "seal.gui.app", fake_gui)
     assert cli.main(argv) == cli.EXIT_OK
     assert opened == [argv]
+
+
+# ------------------------------------------------- folders, names, keyfiles --
+
+
+def test_folder_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    folder = tmp_path / "Project"
+    (folder / "src").mkdir(parents=True)
+    (folder / "src" / "main.py").write_text("print('hi')")
+    (folder / "README").write_text("read me")
+    assert run(monkeypatch, ["encrypt", str(folder), "--password-stdin", "-q"], PASSWORD) == 0
+    out = tmp_path / "restored"
+    args = ["decrypt", str(tmp_path / "Project.seal"), "-o", str(out), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == 0
+    assert (out / "src" / "main.py").read_text() == "print('hi')"
+    assert (out / "README").read_text() == "read me"
+
+
+def test_existing_folder_output_is_refused_even_with_force(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = tmp_path / "Project"
+    folder.mkdir()
+    run(monkeypatch, ["encrypt", str(folder), "--password-stdin", "-q"], PASSWORD)
+    args = ["decrypt", str(tmp_path / "Project.seal"), "--password-stdin", "-q", "--force"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR  # Project/ still exists
+
+
+def test_hide_name_restores_original_name(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path
+) -> None:
+    original = doc.read_bytes()
+    assert (
+        run(monkeypatch, ["encrypt", str(doc), "--hide-name", "--password-stdin", "-q"], PASSWORD)
+        == 0
+    )
+    hidden = [p for p in tmp_path.glob("*.seal")]
+    assert len(hidden) == 1 and "doc" not in hidden[0].name
+    doc.unlink()
+    assert run(monkeypatch, ["decrypt", str(hidden[0]), "--password-stdin", "-q"], PASSWORD) == 0
+    assert doc.read_bytes() == original  # restored as doc.txt
+
+
+def test_hide_name_and_output_conflict(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    args = ["encrypt", str(doc), "--hide-name", "-o", "x.seal", "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR
+
+
+def test_decrypt_refuses_to_overwrite_original_without_force(
+    monkeypatch: pytest.MonkeyPatch, doc: Path
+) -> None:
+    run(monkeypatch, ["encrypt", str(doc), "--password-stdin", "-q"], PASSWORD)
+    args = ["decrypt", str(doc.with_name("doc.txt.seal")), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, PASSWORD) == cli.EXIT_ERROR  # doc.txt still exists
+    assert run(monkeypatch, [*args, "--force"], PASSWORD) == cli.EXIT_OK
+
+
+def test_keyfile(
+    monkeypatch: pytest.MonkeyPatch, doc: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.png"
+    key.write_bytes(b"\x89PNG not really")
+    args = ["encrypt", str(doc), "--keyfile", str(key), "--password-stdin"]
+    assert run(monkeypatch, args, PASSWORD) == 0
+    assert "Keep the keyfile safe" in capsys.readouterr().err
+    enc, out = str(doc.with_name("doc.txt.seal")), str(tmp_path / "out.txt")
+
+    base = ["decrypt", enc, "-o", out, "--password-stdin", "-q"]
+    assert run(monkeypatch, base, PASSWORD) == cli.EXIT_ERROR
+    assert "--keyfile" in capsys.readouterr().err
+    wrong = tmp_path / "wrong.png"
+    wrong.write_bytes(b"other")
+    assert run(monkeypatch, [*base, "-k", str(wrong)], PASSWORD) == cli.EXIT_AUTH_FAILED
+    assert run(monkeypatch, [*base, "-k", str(key)], PASSWORD) == cli.EXIT_OK
+    assert Path(out).read_bytes() == doc.read_bytes()
+
+
+def test_v1_file_decrypts_with_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "v1-three-chunks.seal"
+    out = tmp_path / "v1.bin"
+    args = ["decrypt", str(fixture), "-o", str(out), "--password-stdin", "-q"]
+    assert run(monkeypatch, args, "fixture password 1") == cli.EXIT_OK
+    assert out.stat().st_size == 2 * 64 * 1024 + 1234
