@@ -21,7 +21,7 @@ On macOS with Homebrew Python, Tk is a separate package: `brew install python-tk
 1. Click **File…** or **Folder…** (or drop one onto the window). Seal switches to **Decrypt** for Seal files and to **Encrypt** for anything else.
 2. When encrypting, Seal suggests `report.pdf.seal` next to the original; **Change…** picks another place. Tick **Hide the file name** to save under a random name like `k7m2xq9fhd.seal` instead.
 3. Optionally choose a **Keyfile**: any file (a photo, random bytes) that will be needed together with the password.
-4. Enter the password (at least 10 characters when encrypting, typed twice). A strength rating appears as you type; **Show** reveals what you typed.
+4. Enter the password (typed twice when encrypting). A strength rating appears as you type; **Show** reveals what you typed. Seal warns about weak or short passwords but lets you use them: the choice is yours.
 5. Click **Encrypt** or **Decrypt**. While it runs, the same button becomes **Cancel**.
 6. When it's done, **Show in Finder** (or Explorer) takes you to the result.
 

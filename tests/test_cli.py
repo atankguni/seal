@@ -80,11 +80,16 @@ def test_encrypting_a_seal_file_needs_force(monkeypatch: pytest.MonkeyPatch, doc
     assert run(monkeypatch, [*args, "--force"], PASSWORD) == cli.EXIT_OK
 
 
-def test_short_password_rejected(
+def test_short_password_warns_but_works(
     monkeypatch: pytest.MonkeyPatch, doc: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], "short") == cli.EXIT_ERROR
-    assert "at least 10 characters" in capsys.readouterr().err
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], "short") == cli.EXIT_OK
+    assert "Warning: This password is short (5 characters)" in capsys.readouterr().err
+    assert doc.with_name("doc.txt.seal").exists()
+
+
+def test_empty_password_rejected(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
+    assert run(monkeypatch, ["encrypt", str(doc), "--password-stdin"], "\n") == cli.EXIT_ERROR
     assert not doc.with_name("doc.txt.seal").exists()
 
 
@@ -271,7 +276,7 @@ def test_rekey_in_place(monkeypatch: pytest.MonkeyPatch, doc: Path) -> None:
     assert run(monkeypatch, verify, new) == cli.EXIT_OK
 
 
-def test_rekey_wrong_password_and_short_new_password(
+def test_rekey_wrong_password_and_empty_new_password(
     monkeypatch: pytest.MonkeyPatch, doc: Path
 ) -> None:
     enc = _encrypted(monkeypatch, doc)
@@ -280,7 +285,7 @@ def test_rekey_wrong_password_and_short_new_password(
     assert run(monkeypatch, args, "wrong one!!\nanother long passphrase\n") == (
         cli.EXIT_AUTH_FAILED
     )
-    assert run(monkeypatch, args, f"{PASSWORD}\nshort\n") == cli.EXIT_ERROR
+    assert run(monkeypatch, args, f"{PASSWORD}\n\n") == cli.EXIT_ERROR
     assert enc.read_bytes() == original
 
 

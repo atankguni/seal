@@ -153,7 +153,7 @@ def test_decrypt_output_must_be_a_folder(seal_file: Path, tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("password", "confirmation", "message"),
     [
-        ("short", "short", "at least 10 characters"),
+        ("", "", "enter a password"),
         (PASSWORD, PASSWORD + "x", "do not match"),
     ],
 )
@@ -238,3 +238,8 @@ def test_keyfile_inside_folder_reported(tmp_path: Path) -> None:
     key.write_bytes(b"jpeg")
     error = validate_job(Mode.ENCRYPT, folder, tmp_path / "Photos.seal", PASSWORD, PASSWORD, key)
     assert error is not None and "inside the folder" in error
+
+
+def test_weak_password_is_not_blocked(plain_file: Path) -> None:
+    out = plain_file.with_suffix(".seal")
+    assert validate_job(Mode.ENCRYPT, plain_file, out, "abc", "abc") is None

@@ -7,7 +7,6 @@ import contextlib
 import errno
 import os
 import threading
-import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,8 +47,6 @@ from seal.crypto.stream import (
     remove_stale_temps,
 )
 from seal.paths import decrypted_name
-
-MIN_PASSWORD_LENGTH = 10
 
 ProgressCallback = Callable[[int, int], None]
 """progress(bytes_done, bytes_total). The first call, progress(0, total),
@@ -110,11 +107,13 @@ def read_info(path: Path) -> FileInfo:
 
 
 def check_new_password(password: str) -> None:
-    """Raise WeakPasswordError if a password is too short to encrypt with."""
-    if len(unicodedata.normalize("NFC", password)) < MIN_PASSWORD_LENGTH:
-        raise WeakPasswordError(
-            f"The password must be at least {MIN_PASSWORD_LENGTH} characters long."
-        )
+    """Raise WeakPasswordError if there is no password at all.
+
+    Weak or short passwords are allowed: the UI warns about them (see
+    seal.strength), but the choice is the user's.
+    """
+    if not password:
+        raise WeakPasswordError("Please enter a password.")
 
 
 def check_encrypt_paths(in_path: Path, out_path: Path, keyfile: Path | None = None) -> None:

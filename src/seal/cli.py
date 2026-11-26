@@ -161,8 +161,8 @@ def _get_password(args: argparse.Namespace, encrypting: bool, prompt: str = "Pas
         password = _prompt_password(confirm=encrypting, prompt=prompt)
     if encrypting:
         crypto.check_new_password(password)
-        if not args.quiet and strength.estimate(password).label == strength.WEAK:
-            _say("Warning: this password is weak and could be guessed.", args)
+        if (warning := strength.warning(password)) is not None:
+            _say(f"Warning: {warning}", args)
     elif not password:
         raise CliError("Please enter the password.")
     return password

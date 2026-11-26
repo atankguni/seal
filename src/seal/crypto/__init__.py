@@ -12,7 +12,6 @@ No UI imports anywhere in this package, so it can be tested and reused
 """
 
 from seal.crypto.api import (
-    MIN_PASSWORD_LENGTH,
     FileInfo,
     OutputChooser,
     ProgressCallback,
@@ -41,7 +40,6 @@ from seal.crypto.errors import (
 from seal.crypto.format import Kind, Metadata
 
 __all__ = [
-    "MIN_PASSWORD_LENGTH",
     "AuthenticationError",
     "CancelledError",
     "FileInfo",

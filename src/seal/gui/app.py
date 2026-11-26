@@ -38,7 +38,6 @@ DEFAULT_SIZE = (540, 640)
 ERROR_COLOR = ("#c0392b", "#ff6b6b")
 SUCCESS_COLOR = ("#1e8449", "#58d68d")
 STRENGTH_COLORS = {
-    strength.TOO_SHORT: "gray",
     strength.WEAK: ERROR_COLOR,
     strength.FAIR: ("#b9770e", "#f5b041"),
     strength.STRONG: SUCCESS_COLOR,
@@ -214,8 +213,8 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.strength_label.grid(row=2, column=0, columnspan=2, sticky="w")
         self.hint_label = ctk.CTkLabel(
             pw,
-            text=f"At least {crypto.MIN_PASSWORD_LENGTH} characters. "
-            "A passphrase of several words is best.",
+            text="A passphrase of several words is best. "
+            f"Under {strength.RECOMMENDED_LENGTH} characters is easy to guess.",
             text_color="gray",
             font=ctk.CTkFont(size=12),
         )
@@ -391,11 +390,9 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self.strength_label.configure(text="")
             return
         result = strength.estimate(password)
-        text = (
-            f"Too short ({len(password)}/{crypto.MIN_PASSWORD_LENGTH})"
-            if result.label == strength.TOO_SHORT
-            else f"Strength: {result.label}"
-        )
+        text = f"Strength: {result.label}"
+        if result.short:
+            text += f" (only {len(password)} characters)"
         self.strength_label.configure(text=text, text_color=STRENGTH_COLORS[result.label])
 
     def _toggle_password_visibility(self, visible: bool | None = None) -> None:

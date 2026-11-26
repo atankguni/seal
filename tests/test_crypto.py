@@ -504,11 +504,14 @@ def test_v1_wrong_password(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- input checks --
 
 
-def test_short_password_rejected(tmp_path: Path) -> None:
+def test_short_password_allowed_but_not_empty(tmp_path: Path) -> None:
     src = tmp_path / "a.txt"
     src.write_bytes(b"hi")
+    enc = tmp_path / "a.txt.seal"
+    crypto.encrypt_file(src, enc, "1")  # weak, but the user's choice
+    assert crypto.decrypt_file(enc, tmp_path / "out.txt", "1").path.read_bytes() == b"hi"
     with pytest.raises(WeakPasswordError):
-        crypto.encrypt_file(src, tmp_path / "a.txt.seal", "short")
+        crypto.encrypt_file(src, tmp_path / "b.seal", "")
 
 
 def test_same_input_and_output_rejected(tmp_path: Path) -> None:
@@ -768,10 +771,12 @@ def test_rekey_damaged_file_is_not_replaced(tmp_path: Path) -> None:
     assert enc.read_bytes() == truncated and _no_temp_files(tmp_path)
 
 
-def test_rekey_short_new_password(tmp_path: Path) -> None:
+def test_rekey_empty_new_password_rejected(tmp_path: Path) -> None:
     enc = _encrypt(tmp_path, b"hello")
     with pytest.raises(WeakPasswordError):
-        crypto.rekey_file(enc, enc, PASSWORD, "short")
+        crypto.rekey_file(enc, enc, PASSWORD, "")
+    crypto.rekey_file(enc, enc, PASSWORD, "short")  # weak is allowed
+    assert crypto.verify_file(enc, "short").name == "plain.bin"
 
 
 def test_rekey_adds_and_removes_keyfile(tmp_path: Path, keyfile: Path) -> None:

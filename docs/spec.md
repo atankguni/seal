@@ -41,7 +41,7 @@ tkinterdnd2>=0.4     # drag and drop (optional at runtime: the app works if tkdn
     *   Normalize the password with `unicodedata.normalize("NFC", ...)` before UTF-8 encoding, so the same password typed on different OSes derives the same key.
     *   Clear the password fields after a successful operation.
     *   Note: Python strings are immutable and cannot be reliably wiped from memory. Do not claim otherwise in comments; keep the password's lifetime as short as practical instead.
-9.  **Minimum password length:** 10 characters for encryption (enforced in the UI, CLI and `encrypt_file`). Decryption accepts any non-empty password.
+9.  **Weak passwords are allowed, with a warning.** Encryption only refuses an empty password (`WeakPasswordError`). Passwords under 10 characters, built on common words or predictable (`seal.strength`) are rated **Weak**: the GUI shows it next to the field, the CLI prints a warning. The choice is the user's.
 
 ## 4. File Format (`.seal`)
 
@@ -108,7 +108,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 1. User selects a file or a folder.
 2. Seal suggests the output: `report.pdf.seal` / `Photos.seal` next to it, or, with **Hide file name**, a random name like `k7m2xq9fhd.seal` (10 characters, no look-alike letters).
 3. Optionally, user chooses a keyfile.
-4. User enters and confirms a password (min 10 characters, must match).
+4. User enters and confirms a password (must match; weak passwords get a warning, not an error).
 5. Seal streams the data through `encrypt_file` into a temp file next to the output, then atomically moves it into place.
 6. **The original is kept.** The success message says so ("The original file/folder was not deleted."), notes skipped links, and reminds the user to keep the keyfile safe if one was used.
 
@@ -152,7 +152,7 @@ A failure on the metadata block (or v1's first chunk) usually means a wrong pass
 6.  **Password section:**
     *   "Password" `CTkEntry` (`show="•"`) with a "Show"/"Hide" button that toggles masking of both password fields (reset to hidden after each success).
     *   "Confirm password" `CTkEntry` (`show="•"`), Encrypt mode only.
-    *   In Encrypt mode: a strength label ("Too short (n/10)", "Strength: Weak/Fair/Strong", from `seal.strength`) and a hint: "At least 10 characters. A passphrase of several words is best."
+    *   In Encrypt mode: a strength label ("Strength: Weak/Fair/Strong", plus "(only n characters)" under 10, from `seal.strength`) and a hint: "A passphrase of several words is best. Under 10 characters is easy to guess."
 7.  **Action area:**
     *   Primary `CTkButton`, "Encrypt" or "Decrypt". Disabled until an input, output and password (and confirmation in Encrypt mode) are filled. While an operation runs it becomes "Cancel" (then "Cancelling…").
     *   `CTkProgressBar`: indeterminate during key derivation, then determinate (bytes processed / total). Hidden when idle.
@@ -232,7 +232,7 @@ class NotASealFileError(SealError): ...
 class UnsupportedVersionError(SealError): ...
 class InvalidHeaderError(SealError): ...
 class AuthenticationError(SealError): ...       # wrong password/keyfile, tampered, truncated
-class WeakPasswordError(SealError): ...
+class WeakPasswordError(SealError): ...         # empty password when encrypting
 class KeyfileError(SealError): ...              # keyfile missing, unreadable, empty or required
 class CancelledError(SealError): ...            # cancelled; nothing was written
 
@@ -242,7 +242,6 @@ class Kind(Enum): FILE, FOLDER
                           kdf_settings: str; name_stored: bool
 @dataclass class Result: path: Path; kind: Kind; skipped: int = 0
 
-MIN_PASSWORD_LENGTH = 10
 ProgressCallback = Callable[[int, int], None]   # (bytes_done, bytes_total)
 OutputChooser = Callable[[Metadata], Path]      # picks the output once the name is known
 
@@ -313,7 +312,7 @@ def rekey_file(in_path: Path, out_path: Path, password: str, new_password: str, 
 *   scrypt fallback when Argon2id is unavailable.
 *   v1 fixtures still decrypt to the recorded SHA-256.
 *   Existing output file is left unchanged after a failed decrypt; folder outputs must not exist.
-*   Short password → `WeakPasswordError`.
+*   Empty password → `WeakPasswordError`; a short one encrypts (and the CLI warns).
 *   Two encryptions of the same file with the same password produce different ciphertext.
 *   Cancelling mid-encrypt, mid-decrypt or mid-folder-decrypt leaves no output and no temp file, and an existing output file unchanged.
 

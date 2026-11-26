@@ -3,7 +3,7 @@
 It is a guide for the user, not a guarantee: it estimates guessing difficulty
 from length and character variety, discounts predictable runs (aaaa, 1234,
 qwerty) and treats passwords built on very common words ("Password123!",
-"Summer2026") as weak. The hard rule (minimum length) lives in seal.crypto.
+"Summer2026") as weak. Seal never refuses a weak password: it only warns.
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from seal.crypto import MIN_PASSWORD_LENGTH
+WEAK, FAIR, STRONG = "Weak", "Fair", "Strong"
 
-TOO_SHORT, WEAK, FAIR, STRONG = "Too short", "Weak", "Fair", "Strong"
+RECOMMENDED_LENGTH = 10  # shorter passwords are allowed, but always rated weak
 
 FAIR_BITS = 50
 STRONG_BITS = 75
@@ -57,8 +57,9 @@ _SEQUENCES = (
 
 @dataclass(frozen=True)
 class Strength:
-    label: str  # TOO_SHORT, WEAK, FAIR or STRONG
+    label: str  # WEAK, FAIR or STRONG
     bits: float  # rough estimate; for display logic, not cryptography
+    short: bool = False  # under RECOMMENDED_LENGTH characters
 
 
 def _pool_size(password: str) -> int:
@@ -113,8 +114,8 @@ def _is_common_based(password: str) -> bool:
 def estimate(password: str) -> Strength:
     password = unicodedata.normalize("NFC", password)
     bits = _effective_length(password) * math.log2(_pool_size(password))
-    if len(password) < MIN_PASSWORD_LENGTH:
-        return Strength(TOO_SHORT, bits)
+    if len(password) < RECOMMENDED_LENGTH:
+        return Strength(WEAK, min(bits, FAIR_BITS - 1), short=True)
     if _is_common_based(password):
         return Strength(WEAK, min(bits, FAIR_BITS - 1))
     if bits < FAIR_BITS:
@@ -122,3 +123,17 @@ def estimate(password: str) -> Strength:
     if bits < STRONG_BITS:
         return Strength(FAIR, bits)
     return Strength(STRONG, bits)
+
+
+def warning(password: str) -> str | None:
+    """A warning to show before encrypting with password, or None if it's fine."""
+    result = estimate(password)
+    if result.short:
+        n = len(unicodedata.normalize("NFC", password))
+        return (
+            f"This password is short ({n} characters) and could be guessed. "
+            f"{RECOMMENDED_LENGTH} or more characters is recommended."
+        )
+    if result.label == WEAK:
+        return "This password is weak and could be guessed."
+    return None
