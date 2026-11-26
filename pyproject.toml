@@ -9,6 +9,7 @@ description = "Simple, secure, and lightweight desktop file encryption."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Atank Guni", email = "atankguni@gmail.com" }]
 requires-python = ">=3.10"
 dependencies = [
     "customtkinter>=5.2",
