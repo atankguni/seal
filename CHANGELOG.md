@@ -40,6 +40,7 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - `seal.crypto` is now a package (`api`, `errors`, `kdf`, `format`, `stream`, `archive`); `encrypt_file`/`decrypt_file` take keyword-only options and return a `Result`; `decrypt_file` accepts a function that picks the output once the original name is known.
 - Project restructured: `src/` layout, `pyproject.toml`, GUI code in `seal.gui`, OS-specific code in `seal.platform`, docs in `docs/`.
 - Input checks are shared between the GUI and the crypto layer (`crypto.check_paths`, `crypto.check_new_password`).
+- Code is now statically typed end to end (no behavior change): type stubs for CustomTkinter and tkinterdnd2 in `typings/`, typed command-line arguments, enums and exhaustive `match` for modes and status, typed header parsing instead of `struct.unpack`, stricter mypy settings, and a `py.typed` marker.
 
 ## [1.0.0]
 

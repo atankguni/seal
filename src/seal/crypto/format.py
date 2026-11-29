@@ -34,6 +34,7 @@ from enum import Enum
 from typing import BinaryIO
 
 from seal.crypto import kdf
+from seal.crypto._binary import Reader
 from seal.crypto.errors import InvalidHeaderError, NotASealFileError, UnsupportedVersionError
 
 MAGIC = b"SEAL"
@@ -131,7 +132,10 @@ def read_header(f: BinaryIO) -> Header:
         raw = start + f.read(V1_HEADER_SIZE - len(start))
         if len(raw) < V1_HEADER_SIZE:
             raise InvalidHeaderError("The file is damaged: its header is incomplete.")
-        _, _, kdf_id, log2_n, r, p, salt, prefix, chunk_size = struct.unpack(V1_HEADER_FORMAT, raw)
+        fields = Reader(raw)
+        fields.take(len(MAGIC) + 1)  # magic, version: checked above
+        kdf_id, log2_n, r, p = fields.u8(), fields.u8(), fields.u8(), fields.u8()
+        salt, prefix, chunk_size = fields.take(16), fields.take(7), fields.u32()
         if kdf_id != kdf.KDF_SCRYPT:
             raise InvalidHeaderError("The file is damaged: unknown key derivation method.")
         params: kdf.KdfParams = kdf.validate_scrypt(kdf.ScryptParams(log2_n, r, p))
@@ -140,7 +144,10 @@ def read_header(f: BinaryIO) -> Header:
         raw = start + f.read(V2_HEADER_SIZE - len(start))
         if len(raw) < V2_HEADER_SIZE:
             raise InvalidHeaderError("The file is damaged: its header is incomplete.")
-        _, _, flags, kdf_id, packed, salt, prefix, chunk_size = struct.unpack(V2_HEADER_FORMAT, raw)
+        fields = Reader(raw)
+        fields.take(len(MAGIC) + 1)  # magic, version: checked above
+        flags, kdf_id, packed = fields.u8(), fields.u8(), fields.take(kdf.PARAMS_SIZE)
+        salt, prefix, chunk_size = fields.take(16), fields.take(7), fields.u32()
         if flags & ~KNOWN_FLAGS:
             raise UnsupportedVersionError("This file uses features from a newer version of Seal.")
         params = kdf.unpack_params(kdf_id, packed)
@@ -193,14 +200,25 @@ def unpack_metadata(block: bytes, fallback_name: str) -> Metadata:
     """
     if len(block) != METADATA_SIZE:
         raise InvalidHeaderError("The file is damaged: invalid metadata.")
-    (length,) = struct.unpack(">H", block[:2])
+    length = Reader(block).u16()
     if length > METADATA_SIZE - 2:
         raise InvalidHeaderError("The file is damaged: invalid metadata.")
     try:
-        data = json.loads(block[2 : 2 + length].decode("utf-8"))
-        kind = Kind(data["kind"])
-    except (ValueError, KeyError, TypeError):
+        fields = _json_object(block[2 : 2 + length].decode("utf-8"))
+        kind_value = fields.get("kind")
+        if not isinstance(kind_value, str):
+            raise ValueError("kind")
+        kind = Kind(kind_value)
+    except ValueError:  # also UnicodeDecodeError and json.JSONDecodeError
         raise InvalidHeaderError("The file is damaged: invalid metadata.") from None
-    name = data.get("name")
+    name = fields.get("name")
     clean = safe_name(name) if isinstance(name, str) else None
     return Metadata(kind, clean or fallback_name)
+
+
+def _json_object(text: str) -> dict[str, object]:
+    """Parse a JSON object. Values are `object`: check each one's type before use."""
+    parsed: object = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("not a JSON object")
+    return {str(key): value for key, value in parsed.items()}

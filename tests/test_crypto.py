@@ -818,3 +818,21 @@ def test_cancel_mid_rekey_changes_nothing(tmp_path: Path) -> None:
     with pytest.raises(CancelledError):
         crypto.rekey_file(enc, enc, PASSWORD, NEW_PASSWORD, progress=progress, cancel=cancel)
     assert enc.read_bytes() == original and _no_temp_files(tmp_path)
+
+
+def test_binary_reader_reads_big_endian_fields_in_order() -> None:
+    from seal.crypto._binary import Reader
+
+    fields = Reader(bytes([7]) + (513).to_bytes(2, "big") + (70000).to_bytes(4, "big") + b"xy")
+    assert (fields.u8(), fields.u16(), fields.u32()) == (7, 513, 70000)
+    assert fields.remaining == 2
+    assert fields.take(2) == b"xy"
+    with pytest.raises(ValueError):
+        fields.u8()
+
+
+def test_metadata_with_a_non_string_kind_is_damaged() -> None:
+    body = b'{"kind":1,"name":"a"}'
+    block = len(body).to_bytes(2, "big") + body + bytes(METADATA_SIZE - 2 - len(body))
+    with pytest.raises(InvalidHeaderError):
+        format.unpack_metadata(block, "fallback")

@@ -7,6 +7,7 @@ from enum import Enum
 from pathlib import Path
 
 from seal import crypto
+from seal._typing import assert_never
 from seal.paths import encrypted_name, random_name, unique_path
 from seal.platform import trash_name
 
@@ -17,10 +18,23 @@ class Mode(Enum):
     VERIFY = "verify"  # check password + whole file, write nothing
     REKEY = "rekey"  # change the password (and/or keyfile) in place
 
+    # Every property matches on all members, so adding a mode makes mypy
+    # point at each place that needs a decision for it.
+
     @property
     def label(self) -> str:
         """Text shown on the mode selector and the action button."""
-        return "Change Password" if self is Mode.REKEY else self.value.capitalize()
+        match self:
+            case Mode.ENCRYPT:
+                return "Encrypt"
+            case Mode.DECRYPT:
+                return "Decrypt"
+            case Mode.VERIFY:
+                return "Verify"
+            case Mode.REKEY:
+                return "Change Password"
+            case _:
+                assert_never(self)
 
     @classmethod
     def from_label(cls, label: str) -> Mode:
@@ -31,27 +45,50 @@ class Mode(Enum):
 
     @property
     def needs_seal_file(self) -> bool:
-        return self is not Mode.ENCRYPT
+        match self:
+            case Mode.ENCRYPT:
+                return False
+            case Mode.DECRYPT | Mode.VERIFY | Mode.REKEY:
+                return True
+            case _:
+                assert_never(self)
 
     @property
     def has_output(self) -> bool:
         """Verify writes nothing and Change Password replaces the file itself."""
-        return self in (Mode.ENCRYPT, Mode.DECRYPT)
+        match self:
+            case Mode.ENCRYPT | Mode.DECRYPT:
+                return True
+            case Mode.VERIFY | Mode.REKEY:
+                return False
+            case _:
+                assert_never(self)
 
     @property
     def sets_new_password(self) -> bool:
         """Has a (new) password to confirm and rate."""
-        return self in (Mode.ENCRYPT, Mode.REKEY)
+        match self:
+            case Mode.ENCRYPT | Mode.REKEY:
+                return True
+            case Mode.DECRYPT | Mode.VERIFY:
+                return False
+            case _:
+                assert_never(self)
 
     @property
     def working_status(self) -> str:
         """Status text while data is being processed."""
-        return {
-            Mode.ENCRYPT: "Encrypting…",
-            Mode.DECRYPT: "Decrypting…",
-            Mode.VERIFY: "Verifying…",
-            Mode.REKEY: "Re-encrypting…",
-        }[self]
+        match self:
+            case Mode.ENCRYPT:
+                return "Encrypting…"
+            case Mode.DECRYPT:
+                return "Decrypting…"
+            case Mode.VERIFY:
+                return "Verifying…"
+            case Mode.REKEY:
+                return "Re-encrypting…"
+            case _:
+                assert_never(self)
 
 
 ONE_AT_A_TIME = "Drop one file or folder at a time."

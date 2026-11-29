@@ -13,6 +13,7 @@ associated data for every chunk, so any change to it breaks decryption.
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
 import tempfile
@@ -175,6 +176,17 @@ class ChunkEncryptor:
             self._buffer.clear()
             self.closed = True
 
+    # A write-only stream: the rest of the file-object interface (which
+    # tarfile's type hints ask for) is unsupported, as for a pipe.
+    def read(self, size: int = -1, /) -> bytes:
+        raise io.UnsupportedOperation("not readable")
+
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("not seekable")
+
+    def seek(self, pos: int, /) -> int:
+        raise io.UnsupportedOperation("not seekable")
+
     def _emit(self, chunk: bytes, last: bool) -> None:
         check_cancel(self._cancel)
         n = nonce(self._header, self._index, last)
@@ -247,6 +259,19 @@ class ChunkDecryptor:
             out += self._plain[self._pos : self._pos + want]
             self._pos += want
         return bytes(out)
+
+    # A read-only stream: the rest of the file-object interface is unsupported.
+    def write(self, data: bytes, /) -> int:
+        raise io.UnsupportedOperation("not writable")
+
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("not seekable")
+
+    def seek(self, pos: int, /) -> int:
+        raise io.UnsupportedOperation("not seekable")
+
+    def close(self) -> None:
+        """Nothing to release: the underlying file belongs to the caller."""
 
     def verify_complete(self) -> None:
         """Authenticate everything up to the final chunk, even data the caller

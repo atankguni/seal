@@ -405,3 +405,23 @@ def test_trash_encrypted_kept_exit_code(
     assert run(monkeypatch, [*args, "--password-stdin"], PASSWORD) == cli.EXIT_NOT_MOVED
     assert "but the encrypted file was kept" in capsys.readouterr().err
     assert enc.exists()
+
+
+def test_typed_args_reflect_the_command_line(tmp_path: Path) -> None:
+    ns = cli._build_parser().parse_args(
+        ["encrypt", str(tmp_path / "a.txt"), "--hide-name", "-k", str(tmp_path / "key")]
+    )
+    args = cli._typed_args(ns)
+    assert args == cli.EncryptArgs(
+        path=tmp_path / "a.txt", hide_name=True, keyfile=tmp_path / "key"
+    )
+    rekey = cli._typed_args(
+        cli._build_parser().parse_args(["rekey", "f.seal", "--remove-keyfile", "-q"])
+    )
+    assert rekey == cli.RekeyArgs(path=Path("f.seal"), remove_keyfile=True, quiet=True)
+
+
+def test_every_command_has_typed_args() -> None:
+    for command in cli.COMMANDS:
+        args = cli._typed_args(cli._build_parser().parse_args([command, "x.seal"]))
+        assert args.path == Path("x.seal")

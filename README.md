@@ -98,6 +98,7 @@ Project layout:
 | `src/seal/platform.py` | OS-specific code (reveal in Finder/Explorer). |
 | `src/seal/gui/logic.py` | GUI decisions that can be tested without a window. |
 | `src/seal/gui/app.py` | The CustomTkinter window: widgets and wiring only. |
+| `typings/` | Type stubs for CustomTkinter and tkinterdnd2, which ship none (see [development](docs/development.md#static-typing)). |
 | `tests/` | pytest suites, one per module; `fixtures/` holds version 1 files that must keep decrypting. |
 | `packaging/` | PyInstaller build (`seal.spec`), icons and their generator, Linux desktop files. |
 | `docs/` | [User guide](docs/user-guide.md), [security notes](docs/security.md), [development](docs/development.md), [building and releasing](docs/building.md), [specification](docs/spec.md). |

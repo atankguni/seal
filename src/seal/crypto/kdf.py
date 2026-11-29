@@ -25,6 +25,7 @@ from pathlib import Path
 from cryptography.exceptions import InternalError, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from seal.crypto._binary import Reader
 from seal.crypto.errors import InvalidHeaderError, KeyfileError, SealError
 
 KEY_SIZE = 32  # AES-256
@@ -115,7 +116,7 @@ def validate_scrypt(params: ScryptParams) -> ScryptParams:
         _in_range(params.log2_n, SCRYPT_LOG2_N_RANGE)
         and _in_range(params.r, SCRYPT_R_RANGE)
         and _in_range(params.p, SCRYPT_P_RANGE)
-        and 128 * (2**params.log2_n) * params.r <= MAX_KDF_MEMORY
+        and 128 * (1 << params.log2_n) * params.r <= MAX_KDF_MEMORY
     ):
         raise InvalidHeaderError("The file is damaged: invalid key derivation settings.")
     return params
@@ -134,12 +135,14 @@ def validate_argon2(params: Argon2Params) -> Argon2Params:
 def unpack_params(kdf_id: int, raw: bytes) -> KdfParams:
     """Parse and validate the 8-byte parameter field of a v2 header."""
     if kdf_id == KDF_SCRYPT:
-        log2_n, r, p, pad = struct.unpack(">BBB5s", raw)
+        fields = Reader(raw)
+        log2_n, r, p, pad = fields.u8(), fields.u8(), fields.u8(), fields.take(5)
         if pad != bytes(5):
             raise InvalidHeaderError("The file is damaged: invalid key derivation settings.")
         return validate_scrypt(ScryptParams(log2_n, r, p))
     if kdf_id == KDF_ARGON2ID:
-        memory_kib, iterations, lanes, pad = struct.unpack(">IBB2s", raw)
+        fields = Reader(raw)
+        memory_kib, iterations, lanes, pad = fields.u32(), fields.u8(), fields.u8(), fields.take(2)
         if pad != bytes(2):
             raise InvalidHeaderError("The file is damaged: invalid key derivation settings.")
         if not argon2_available():
@@ -197,7 +200,7 @@ def derive_key(
                 memory_cost=params.memory_kib,
             ).derive(secret)
         return Scrypt(
-            salt=salt, length=KEY_SIZE, n=2**params.log2_n, r=params.r, p=params.p
+            salt=salt, length=KEY_SIZE, n=1 << params.log2_n, r=params.r, p=params.p
         ).derive(secret)
     except (MemoryError, InternalError):
         # The KDF's memory allocation failed (OpenSSL reports it as an internal error).

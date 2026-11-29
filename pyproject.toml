@@ -73,12 +73,21 @@ select = [
 [tool.mypy]
 python_version = "3.10"
 files = ["src", "tests"]
+mypy_path = "typings"  # our own stubs for libraries without type hints (customtkinter, tkinterdnd2)
 strict = true
+warn_unreachable = true
+enable_error_code = [
+    "ignore-without-code",  # every `# type: ignore` names what it ignores
+    "redundant-expr",
+    "truthy-bool",          # `if obj:` on something that is always true
+    "possibly-undefined",
+    "redundant-self",
+    "deprecated",
+    "exhaustive-match",     # a `match` must handle every case
+    "unused-awaitable",
+]
 
 [[tool.mypy.overrides]]
-module = ["customtkinter", "customtkinter.*", "tkinterdnd2", "tkinterdnd2.*", "send2trash"]
+module = ["send2trash"]  # Windows/Linux only; not installed on macOS
 ignore_missing_imports = true
 
-[[tool.mypy.overrides]]
-module = ["seal.gui.app"]
-disallow_subclassing_any = false  # customtkinter ships no type hints, so CTk is Any

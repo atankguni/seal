@@ -39,7 +39,9 @@ src/seal/
 ├── platform.py      OS-specific code: reveal in Finder/Explorer, move to Trash
 ├── settings.py      remembered app preferences
 ├── strength.py      password strength estimate and warnings
-└── paths.py         output naming (.seal names, random names, numbered names)
+├── paths.py         output naming (.seal names, random names, numbered names)
+└── _typing.py       assert_never (for exhaustive matches on Python 3.10)
+typings/             type stubs for CustomTkinter and tkinterdnd2
 ```
 
 Dependencies point one way:
@@ -48,6 +50,21 @@ Dependencies point one way:
 - `crypto` imports nothing from Seal outside itself except `paths`. Inside it: `api` → `archive` / `stream` / `format` / `kdf` → `errors`.
 - Other code imports from `seal.crypto` (the package), never from its modules. Tests may reach inside.
 - OS-specific code lives in `platform.py`, never inline.
+
+## Static typing
+
+Seal is checked by mypy in strict mode, with extra checks turned on in `pyproject.toml` (unreachable code, exhaustive `match`, `# type: ignore` must name its error code, and more). The aim is that mypy, not a user, finds the mistake when something changes. Rules:
+
+- **No `Any` outside library boundaries.** Values from untyped sources are read as `object` and narrowed with `isinstance` before use: argparse results (`cli._typed_args` turns the `Namespace` into one frozen dataclass per command), JSON (`format._json_object`, `settings.load`) and ctypes (the typed `send_*` helpers in `platform._mac_trash`). Check with `mypy --disallow-any-expr src`; what remains is in the standard library's own hints (ctypes, `getattr`, `functools.cache`).
+- **Fixed sets of values are enums or `Literal`s, never bare strings:** `Mode`, `gui.app.Status`, `WidgetState`, `crypto.Kind`.
+- **Every `match` on an enum ends with `case _: assert_never(value)`** (from `seal._typing`; Python 3.10 lacks `typing.assert_never`). Adding a member, say a new `Mode`, then makes mypy list every place that needs a decision for it.
+- **Results are dataclasses, not tuples:** the worker returns an `Outcome`, operations a `crypto.Result`.
+- **Binary headers are read with `crypto._binary.Reader`** (`u8`, `u16`, `u32`, `take`), which returns typed values, instead of `struct.unpack`.
+- **Cross-thread calls are type-checked:** `SealApp._schedule(callback, *args)` uses `ParamSpec`, so the arguments must fit `callback`'s signature.
+
+### Stubs for untyped libraries
+
+CustomTkinter and tkinterdnd2 ship no type hints, so `typings/` holds stubs for just the parts Seal uses (mypy finds them through `mypy_path`). Widget options are keyword-only and listed exactly, so a misspelled option or a wrong value is a mypy error. When the app needs a widget, method or option that isn't there yet, add it to the stub, copying the name and type from the library's own signature (for example `inspect.signature(customtkinter.CTkButton.__init__)`), and recheck the stubs after upgrading either library.
 
 ## Rules that keep Seal safe
 

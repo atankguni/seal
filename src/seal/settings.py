@@ -47,12 +47,14 @@ def config_dir() -> Path:
     if override := os.environ.get("SEAL_CONFIG_DIR"):
         return Path(override)
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Seal"
-    if sys.platform == "win32":
+        folder = Path.home() / "Library" / "Application Support" / "Seal"
+    elif sys.platform == "win32":
         base = os.environ.get("APPDATA")
-        return Path(base) / "Seal" if base else Path.home() / "AppData" / "Roaming" / "Seal"
-    base = os.environ.get("XDG_CONFIG_HOME")
-    return (Path(base) if base else Path.home() / ".config") / "seal"
+        folder = Path(base) / "Seal" if base else Path.home() / "AppData" / "Roaming" / "Seal"
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME")
+        folder = (Path(base) if base else Path.home() / ".config") / "seal"
+    return folder
 
 
 def settings_path() -> Path:
@@ -62,17 +64,22 @@ def settings_path() -> Path:
 def load(path: Path | None = None) -> Settings:
     path = path or settings_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        parsed: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return Settings()
-    if not isinstance(data, dict):
+    if not isinstance(parsed, dict):
         return Settings()
+    # Each field read explicitly, with its type checked: a value of the wrong
+    # type (a hand-edited or future file) falls back to the default.
     defaults = Settings()
-    values = {}
-    for key, default in asdict(defaults).items():
-        value = data.get(key, default)
-        values[key] = value if type(value) is type(default) else default
-    return Settings(**values)
+    hide_name: object = parsed.get("hide_name")
+    last_folder: object = parsed.get("last_folder")
+    window_size: object = parsed.get("window_size")
+    return Settings(
+        hide_name=hide_name if isinstance(hide_name, bool) else defaults.hide_name,
+        last_folder=last_folder if isinstance(last_folder, str) else defaults.last_folder,
+        window_size=window_size if isinstance(window_size, str) else defaults.window_size,
+    )
 
 
 def save(settings: Settings, path: Path | None = None) -> None:

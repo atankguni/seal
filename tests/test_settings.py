@@ -50,3 +50,10 @@ def test_last_folder_must_exist(tmp_path: Path) -> None:
 def test_config_dir_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SEAL_CONFIG_DIR", str(tmp_path))
     assert settings.settings_path() == tmp_path / "settings.json"
+
+
+def test_values_of_the_wrong_type_fall_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text('{"hide_name": "yes", "last_folder": 3, "window_size": "600x700"}')
+    loaded = settings.load(path)
+    assert loaded == settings.Settings(window_size="600x700")

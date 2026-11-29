@@ -21,10 +21,15 @@ import os
 import tarfile
 import threading
 from pathlib import Path
-from typing import IO, Any
 
 from seal.crypto.errors import SealError
-from seal.crypto.stream import ByteCounter, ProgressReader, check_cancel
+from seal.crypto.stream import (
+    ByteCounter,
+    ChunkDecryptor,
+    ChunkEncryptor,
+    ProgressReader,
+    check_cancel,
+)
 
 UNSAFE_ARCHIVE_MESSAGE = "The folder inside this file can't be restored safely (unsafe paths)."
 
@@ -57,7 +62,7 @@ def folder_size(folder: Path) -> int:
 
 
 def write_folder(
-    folder: Path, sink: Any, counter: ByteCounter, cancel: threading.Event | None
+    folder: Path, sink: ChunkEncryptor, counter: ByteCounter, cancel: threading.Event | None
 ) -> int:
     """Write folder's contents as a tar stream into sink. Returns how many
     entries were skipped (symlinks, special files)."""
@@ -78,7 +83,7 @@ def write_folder(
     return skipped
 
 
-def extract(source: IO[bytes] | Any, dest: Path) -> None:
+def extract(source: ChunkDecryptor, dest: Path) -> None:
     """Extract a tar stream into the (empty, temporary) folder dest."""
     _require_data_filter()
     try:

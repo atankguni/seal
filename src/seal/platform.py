@@ -13,10 +13,12 @@ from typing import Any
 def reveal_label() -> str:
     """Button text for revealing a file in the system file manager."""
     if sys.platform == "darwin":
-        return "Show in Finder"
-    if sys.platform == "win32":
-        return "Show in Explorer"
-    return "Open folder"
+        label = "Show in Finder"
+    elif sys.platform == "win32":
+        label = "Show in Explorer"
+    else:
+        label = "Open folder"
+    return label
 
 
 def reveal_in_file_manager(path: Path) -> None:
@@ -50,13 +52,13 @@ def move_to_trash(path: Path) -> None:
     """
     if sys.platform == "darwin":
         _mac_trash(path)
-        return
-    from send2trash import send2trash  # Windows and Linux only
+    else:
+        from send2trash import send2trash  # Windows and Linux only
 
-    try:
-        send2trash(str(path))
-    except Exception as exc:  # send2trash raises OSError or its own TrashPermissionError
-        raise TrashError(f"it couldn't be moved to the {trash_name()} ({exc})") from None
+        try:
+            send2trash(str(path))
+        except Exception as exc:  # send2trash raises OSError or its own TrashPermissionError
+            raise TrashError(f"it couldn't be moved to the {trash_name()} ({exc})") from None
 
 
 def _mac_trash(path: Path) -> None:
@@ -78,28 +80,46 @@ def _mac_trash(path: Path) -> None:
     objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
     objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
 
-    def send(restype: Any, receiver: Any, selector: str, *args: tuple[Any, Any]) -> Any:
+    # ctypes is untyped, so `Any` stays inside send(); the helpers below give
+    # each call a typed result. Objective-C object pointers are ints (None for nil).
+    Arg = tuple[type[ctypes.c_void_p] | type[ctypes.c_char_p], object]
+
+    def send(
+        restype: type[ctypes._SimpleCData[Any]], receiver: int | None, selector: str, *args: Arg
+    ) -> object:
         # objc_msgSend must be called with the method's exact signature (arm64).
         proto = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *(t for t, _ in args))
         fn = proto(("objc_msgSend", objc))
-        return fn(receiver, objc.sel_registerName(selector.encode()), *(v for _, v in args))
+        result: object = fn(
+            receiver, objc.sel_registerName(selector.encode()), *(v for _, v in args)
+        )
+        return result
+
+    def send_object(receiver: int | None, selector: str, *args: Arg) -> int | None:
+        result = send(ctypes.c_void_p, receiver, selector, *args)
+        return result if isinstance(result, int) else None
+
+    def send_bool(receiver: int | None, selector: str, *args: Arg) -> bool:
+        return bool(send(ctypes.c_bool, receiver, selector, *args))
+
+    def send_text(receiver: int | None, selector: str) -> bytes | None:
+        result = send(ctypes.c_char_p, receiver, selector)
+        return result if isinstance(result, bytes) else None
 
     def cls(name: str) -> int:
         return int(objc.objc_getClass(name.encode()))
 
     pool = objc.objc_autoreleasePoolPush()
     try:
-        string = send(
-            ctypes.c_void_p,
+        string = send_object(
             cls("NSString"),
             "stringWithUTF8String:",
             (ctypes.c_char_p, os.fsencode(path.absolute())),
         )
-        url = send(ctypes.c_void_p, cls("NSURL"), "fileURLWithPath:", (ctypes.c_void_p, string))
-        manager = send(ctypes.c_void_p, cls("NSFileManager"), "defaultManager")
+        url = send_object(cls("NSURL"), "fileURLWithPath:", (ctypes.c_void_p, string))
+        manager = send_object(cls("NSFileManager"), "defaultManager")
         result, error = ctypes.c_void_p(), ctypes.c_void_p()
-        ok = send(
-            ctypes.c_bool,
+        ok = send_bool(
             manager,
             "trashItemAtURL:resultingItemURL:error:",
             (ctypes.c_void_p, url),
@@ -109,9 +129,9 @@ def _mac_trash(path: Path) -> None:
         if not ok:
             reason = "unknown error"
             if error.value:
-                text = send(ctypes.c_void_p, error.value, "localizedDescription")
-                raw = send(ctypes.c_char_p, text, "UTF8String")
-                if isinstance(raw, bytes):
+                text = send_object(error.value, "localizedDescription")
+                raw = send_text(text, "UTF8String")
+                if raw is not None:
                     reason = raw.decode("utf-8", "replace")
             raise TrashError(f"it couldn't be moved to the Trash ({reason})")
     finally:

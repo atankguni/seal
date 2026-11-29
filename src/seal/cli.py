@@ -18,10 +18,12 @@ import argparse
 import getpass
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, TypedDict
 
 from seal import __version__, crypto, strength, trash
+from seal._typing import assert_never
 from seal.paths import encrypted_name, random_name
 from seal.platform import trash_name
 
@@ -41,6 +43,126 @@ class CliError(Exception):
 
 class NotMovedError(Exception):
     """The operation succeeded but its input wasn't moved to the Trash (EXIT_NOT_MOVED)."""
+
+
+# --------------------------------------------------------------------------- #
+# Typed arguments. argparse returns a Namespace whose attributes are untyped
+# (Any); _typed_args() turns it into one of these, checking each value's type
+# once, so the rest of the module is fully type-checked.
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, kw_only=True)
+class Options:
+    """Arguments every command has."""
+
+    path: Path
+    quiet: bool = False
+    keyfile: Path | None = None
+    password_stdin: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class EncryptArgs(Options):
+    output: Path | None = None
+    hide_name: bool = False
+    trash_original: bool = False
+    force: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecryptArgs(Options):
+    output: Path | None = None
+    trash_encrypted: bool = False
+    force: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class VerifyArgs(Options):
+    pass
+
+
+@dataclass(frozen=True, kw_only=True)
+class RekeyArgs(Options):
+    output: Path | None = None
+    new_keyfile: Path | None = None
+    remove_keyfile: bool = False
+    force: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class InfoArgs(Options):
+    pass
+
+
+Command = EncryptArgs | DecryptArgs | VerifyArgs | RekeyArgs | InfoArgs
+
+
+class _Common(TypedDict):
+    """Options' fields, so they can be passed on with ** and still be checked."""
+
+    path: Path
+    quiet: bool
+    keyfile: Path | None
+    password_stdin: bool
+
+
+def _flag(ns: argparse.Namespace, name: str) -> bool:
+    value: object = getattr(ns, name, False)
+    if not isinstance(value, bool):
+        raise TypeError(f"--{name}: expected a flag, got {value!r}")
+    return value
+
+
+def _path(ns: argparse.Namespace, name: str) -> Path:
+    value: object = getattr(ns, name)
+    if not isinstance(value, Path):
+        raise TypeError(f"{name}: expected a path, got {value!r}")
+    return value
+
+
+def _optional_path(ns: argparse.Namespace, name: str) -> Path | None:
+    value: object = getattr(ns, name, None)
+    return None if value is None else _path(ns, name)
+
+
+def _typed_args(ns: argparse.Namespace) -> Command:
+    """The parsed command line as a typed value (the only place that reads ns)."""
+    base = _Common(
+        path=_path(ns, "path"),
+        quiet=_flag(ns, "quiet"),
+        keyfile=_optional_path(ns, "keyfile"),
+        password_stdin=_flag(ns, "password_stdin"),
+    )
+    command: object = getattr(ns, "command", None)
+    if command == "encrypt":
+        return EncryptArgs(
+            **base,
+            output=_optional_path(ns, "output"),
+            hide_name=_flag(ns, "hide_name"),
+            trash_original=_flag(ns, "trash_original"),
+            force=_flag(ns, "force"),
+        )
+    if command == "decrypt":
+        return DecryptArgs(
+            **base,
+            output=_optional_path(ns, "output"),
+            trash_encrypted=_flag(ns, "trash_encrypted"),
+            force=_flag(ns, "force"),
+        )
+    if command == "verify":
+        return VerifyArgs(**base)
+    if command == "rekey":
+        return RekeyArgs(
+            **base,
+            output=_optional_path(ns, "output"),
+            new_keyfile=_optional_path(ns, "new_keyfile"),
+            remove_keyfile=_flag(ns, "remove_keyfile"),
+            force=_flag(ns, "force"),
+        )
+    if command == "info":
+        return InfoArgs(**base)
+    raise ValueError(f"unknown command {command!r}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -172,7 +294,7 @@ def _prompt_password(confirm: bool, prompt: str = "Password") -> str:
     return password
 
 
-def _get_password(args: argparse.Namespace, encrypting: bool, prompt: str = "Password") -> str:
+def _get_password(args: Options, encrypting: bool, prompt: str = "Password") -> str:
     if args.password_stdin:
         password = _read_password_stdin(sys.stdin)
     else:
@@ -191,12 +313,12 @@ def _get_password(args: argparse.Namespace, encrypting: bool, prompt: str = "Pas
 # --------------------------------------------------------------------------- #
 
 
-def _say(message: str, args: argparse.Namespace) -> None:
+def _say(message: str, args: Options) -> None:
     if not args.quiet:
         print(message, file=sys.stderr)
 
 
-def _progress_printer(label: str, args: argparse.Namespace) -> crypto.ProgressCallback | None:
+def _progress_printer(label: str, args: Options) -> crypto.ProgressCallback | None:
     """Live percentage on an interactive terminal; nothing when piped or quiet."""
     if args.quiet or not sys.stderr.isatty():
         return None
@@ -213,22 +335,28 @@ def _progress_printer(label: str, args: argparse.Namespace) -> crypto.ProgressCa
     return progress
 
 
-def _run(args: argparse.Namespace) -> None:
-    {
-        "encrypt": _encrypt,
-        "decrypt": _decrypt,
-        "verify": _verify,
-        "rekey": _rekey,
-        "info": _info,
-    }[args.command](args)
+def _run(args: Command) -> None:
+    match args:
+        case EncryptArgs():
+            _encrypt(args)
+        case DecryptArgs():
+            _decrypt(args)
+        case VerifyArgs():
+            _verify(args)
+        case RekeyArgs():
+            _rekey(args)
+        case InfoArgs():
+            _info(args)
+        case _:
+            assert_never(args)
 
 
-def _encrypt(args: argparse.Namespace) -> None:
-    in_path: Path = args.path
+def _encrypt(args: EncryptArgs) -> None:
+    in_path = args.path
     if args.output and args.hide_name:
         raise CliError("Use either --output or --hide-name, not both.")
     if args.output:
-        out_path: Path = args.output
+        out_path = args.output
     elif args.hide_name:
         out_path = in_path.parent / random_name()
     else:
@@ -279,8 +407,8 @@ def _encrypt(args: argparse.Namespace) -> None:
     )
 
 
-def _decrypt(args: argparse.Namespace) -> None:
-    in_path: Path = args.path
+def _decrypt(args: DecryptArgs) -> None:
+    in_path = args.path
     crypto.check_keyfile(args.keyfile)
     crypto.check_decrypt_input(in_path)
     if crypto.read_info(in_path).needs_keyfile and args.keyfile is None:
@@ -289,7 +417,7 @@ def _decrypt(args: argparse.Namespace) -> None:
 
     def choose(meta: crypto.Metadata) -> Path:
         # Called once the password is verified and the original name is known.
-        target: Path = args.output or in_path.parent / meta.name
+        target = args.output or in_path.parent / meta.name
         if target.exists():
             if meta.kind is crypto.Kind.FOLDER:
                 raise CliError(f"{target} already exists. Choose another location with -o.")
@@ -321,7 +449,7 @@ def _decrypt(args: argparse.Namespace) -> None:
     )
 
 
-def _check_sealed_input(args: argparse.Namespace) -> crypto.FileInfo:
+def _check_sealed_input(args: Options) -> crypto.FileInfo:
     """Cheap checks before asking for a password."""
     crypto.check_keyfile(args.keyfile)
     crypto.check_decrypt_input(args.path)
@@ -335,7 +463,7 @@ def _describe_meta(meta: crypto.Metadata) -> str:
     return f'{"folder" if meta.kind is crypto.Kind.FOLDER else "file"} "{meta.name}"'
 
 
-def _verify(args: argparse.Namespace) -> None:
+def _verify(args: VerifyArgs) -> None:
     _check_sealed_input(args)
     password = _get_password(args, encrypting=False)
     meta = crypto.verify_file(
@@ -344,14 +472,15 @@ def _verify(args: argparse.Namespace) -> None:
     _say(f"OK: the password is correct and the file is intact ({_describe_meta(meta)}).", args)
 
 
-def _rekey(args: argparse.Namespace) -> None:
-    in_path: Path = args.path
+def _rekey(args: RekeyArgs) -> None:
+    in_path = args.path
     info = _check_sealed_input(args)
-    out_path: Path = args.output or in_path
+    out_path = args.output or in_path
     if args.output and out_path.exists() and not args.force:
         raise CliError(f"{out_path} already exists. Use --force to replace it.")
+    new_keyfile: Path | None
     if args.new_keyfile is not None:
-        new_keyfile: Path | None = args.new_keyfile
+        new_keyfile = args.new_keyfile
     elif args.remove_keyfile:
         new_keyfile = None
     else:
@@ -376,7 +505,7 @@ def _rekey(args: argparse.Namespace) -> None:
         _say("It no longer needs a keyfile.", args)
 
 
-def _info(args: argparse.Namespace) -> None:
+def _info(args: InfoArgs) -> None:
     crypto.check_decrypt_input(args.path)
     info = crypto.read_info(args.path)
     name = (
@@ -401,12 +530,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         gui_main(argv)
         return EXIT_OK
 
-    args = _build_parser().parse_args(argv)
-    if args.command is None:
+    ns = _build_parser().parse_args(argv)  # untyped; _typed_args() checks it
+    if ns.command is None:
         _build_parser().print_help(sys.stderr)
         return EXIT_USAGE
     try:
-        _run(args)
+        _run(_typed_args(ns))
     except crypto.AuthenticationError as exc:
         print(f"seal: {exc}", file=sys.stderr)
         return EXIT_AUTH_FAILED
