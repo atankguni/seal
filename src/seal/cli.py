@@ -527,6 +527,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     # No command: open the app (optionally with a file). Anything that looks
     # like a command or an option goes to the command-line parser instead.
     if not argv or (argv[0] not in COMMANDS and not argv[0].startswith("-")):
+        from seal.platform import return_freed_memory
+
+        return_freed_memory()  # may restart the process, before the UI loads
         from seal.gui.app import main as gui_main  # imported late: needs Tk
 
         gui_main(argv)

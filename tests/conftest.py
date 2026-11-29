@@ -26,3 +26,12 @@ def private_config_dir(
 ) -> None:
     """Never read or write the real preferences file."""
     monkeypatch.setenv("SEAL_CONFIG_DIR", str(tmp_path_factory.mktemp("config")))
+
+
+@pytest.fixture(autouse=True)
+def no_relaunch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening the app on macOS may restart the process (platform.return_freed_memory);
+    in tests that would restart pytest. Start as if the setting were already on."""
+    from seal.platform import MALLOC_SETTING
+
+    monkeypatch.setenv(*MALLOC_SETTING)

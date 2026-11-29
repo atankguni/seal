@@ -40,6 +40,7 @@ All notable changes to Seal are listed here. The format follows [Keep a Changelo
 - `seal.crypto` is now a package (`api`, `errors`, `kdf`, `format`, `stream`, `archive`); `encrypt_file`/`decrypt_file` take keyword-only options and return a `Result`; `decrypt_file` accepts a function that picks the output once the original name is known.
 - Project restructured: `src/` layout, `pyproject.toml`, GUI code in `seal.gui`, OS-specific code in `seal.platform`, docs in `docs/`.
 - Input checks are shared between the GUI and the crypto layer (`crypto.check_paths`, `crypto.check_new_password`).
+- Lighter app: about 3× less CPU while idle (CustomTkinter's light/dark and scaling checks run once a second instead of every 30 and 100 ms), and on macOS the app hands back the 256 MiB Argon2id uses as soon as the key is derived, instead of keeping about 270 MB after the first operation (the built app sets this in its Info.plist; other launches, such as a pip-installed `seal`, restart once at startup to turn it on).
 - The built app also runs the command-line commands (`Seal.app/Contents/MacOS/Seal encrypt FILE`, `seal-cli.exe` on Windows); with no command it opens the window as before.
 - Code is now statically typed end to end (no behavior change): type stubs for CustomTkinter and tkinterdnd2 in `typings/`, typed command-line arguments, enums and exhaustive `match` for modes and status, typed header parsing instead of `struct.unpack`, stricter mypy settings, and a `py.typed` marker.
 

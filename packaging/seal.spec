@@ -70,6 +70,11 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleShortVersionString": VERSION,
             "NSHighResolutionCapable": True,
+            # macOS's malloc keeps large freed blocks for reuse. Without this,
+            # the 256 MiB Argon2id needs stays held by the app after the first
+            # operation (about 270 MB instead of 15 MB); with it, it's handed
+            # back to the system right away, at no cost in speed.
+            "LSEnvironment": {"MallocLargeCache": "0"},
             # Declare the .seal file type...
             "UTExportedTypeDeclarations": [
                 {

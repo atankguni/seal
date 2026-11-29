@@ -16,6 +16,12 @@ Color = str | tuple[str, str]
 
 State = Literal["normal", "disabled"]
 
+class AppearanceModeTracker:
+    update_loop_interval: int  # ms between checks for a light/dark mode switch
+
+class ScalingTracker:
+    update_loop_interval: int  # ms between checks for a screen scaling change
+
 def set_appearance_mode(mode_string: Literal["system", "light", "dark"]) -> None: ...
 def set_default_color_theme(color_string: str) -> None: ...
 

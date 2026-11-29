@@ -40,7 +40,7 @@ from seal.gui.logic import (
     trash_confirmation,
     validate_job,
 )
-from seal.platform import reveal_in_file_manager, reveal_label, trash_name
+from seal.platform import return_freed_memory, reveal_in_file_manager, reveal_label, trash_name
 
 P = ParamSpec("P")
 
@@ -49,6 +49,12 @@ PAD_X = 24  # horizontal margin of every section
 
 MIN_SIZE = (570, 660)  # fits every mode, including Change Password with a keyfile
 DEFAULT_SIZE = (580, 680)
+# CustomTkinter polls forever in the background: whether the system switched
+# between light and dark mode (every 30 ms by default) and whether the screen
+# scaling changed (every 100 ms). Once a second is plenty for both, and cuts
+# the app's idle CPU use about sevenfold.
+BACKGROUND_CHECK_MS = 1000
+
 ERROR_COLOR = ("#c0392b", "#ff6b6b")
 SUCCESS_COLOR = ("#1e8449", "#58d68d")
 STRENGTH_COLORS = {
@@ -1007,6 +1013,9 @@ class SealApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
 
 def main(argv: list[str] | None = None) -> None:
+    return_freed_memory()  # for `seal-gui`; `seal` has done it already
+    ctk.AppearanceModeTracker.update_loop_interval = BACKGROUND_CHECK_MS
+    ctk.ScalingTracker.update_loop_interval = BACKGROUND_CHECK_MS
     ctk.set_appearance_mode("system")
     ctk.set_default_color_theme("blue")
     initial = initial_file_from_argv(sys.argv[1:] if argv is None else argv)
