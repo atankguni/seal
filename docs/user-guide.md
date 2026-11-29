@@ -88,6 +88,21 @@ Seal remembers the "Hide the file name" choice, the last folder you picked from,
 
 Everything the app does also works in a terminal, which is handy for scripts and servers (no Tk needed). Run `seal COMMAND --help` for every option.
 
+The `seal` command comes with a Python install (`pip install .`). The built app works the same way, so you can use it without installing Python:
+
+```sh
+# macOS: make `seal` run the app's own program (once)
+sudo ln -s /Applications/Seal.app/Contents/MacOS/Seal /usr/local/bin/seal
+
+# Windows: use seal-cli.exe from the Seal folder (Seal.exe has no console)
+seal-cli.exe info backup.seal
+
+# Linux: the built dist/Seal/Seal program
+ln -s ~/Apps/Seal/Seal ~/.local/bin/seal
+```
+
+With no command (or just a file), it opens the app, as before.
+
 | Command | What it does |
 |---|---|
 | `seal encrypt PATH` | Encrypt a file or folder to `PATH.seal`. Options: `-o OUT`, `--hide-name`, `--trash-original`, `-k KEYFILE`, `-f` (replace an existing output). |

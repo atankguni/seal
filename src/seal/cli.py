@@ -521,6 +521,8 @@ def _info(args: InfoArgs) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # Old macOS versions pass "-psn_0_12345" to apps opened from Finder.
+    argv = [arg for arg in argv if not arg.startswith("-psn_")]
 
     # No command: open the app (optionally with a file). Anything that looks
     # like a command or an option goes to the command-line parser instead.

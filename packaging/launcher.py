@@ -5,9 +5,15 @@ would run without its package context. It is used by packaging/seal.spec;
 build from the project root with:
 
     pyinstaller --noconfirm packaging/seal.spec
+
+The bundle behaves like the `seal` command: with no command (or just a file)
+it opens the app, and `Seal encrypt …`, `Seal info …` and the other commands
+run in the terminal.
 """
 
-from seal.gui.app import main
+import sys
+
+from seal.cli import main
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -39,7 +39,7 @@ Then open the app and try encrypt and decrypt once. To see error output, start i
 | File | Purpose |
 |---|---|
 | `seal.spec` | PyInstaller configuration: entry script, icon, and on macOS the `Info.plist` (bundle ID, version, the `.seal` file type) |
-| `launcher.py` | Entry script for the bundle (opens the app) |
+| `launcher.py` | Entry script for the bundle: runs `seal.cli.main`, so the app also takes the terminal commands (`Seal info FILE`) and opens the window otherwise |
 | `make_icons.py` | Draws the app icon and writes `icons/` and `src/seal/assets/` (needs Pillow; macOS for `.icns`) |
 | `icons/` | `Seal.icns` (macOS) and `seal.png` (Linux) |
 | `linux/` | Desktop entry, MIME type and `install.sh` |
@@ -93,7 +93,7 @@ hdiutil create -volname Seal -srcfolder dist/Seal.app -ov -format UDZO Seal.dmg
 
 ## Windows
 
-Build on Windows (`.venv\Scripts\pyinstaller --noconfirm packaging\seal.spec`) and ship the whole `dist\Seal\` folder, for example as a zip. Not done yet:
+Build on Windows (`.venv\Scripts\pyinstaller --noconfirm packaging\seal.spec`) and ship the whole `dist\Seal\` folder, for example as a zip. It has two programs sharing the same files: `Seal.exe` (the app, no console window) and `seal-cli.exe` (the command line, which needs a console to print and to ask for passwords). Not done yet:
 
 - **File association:** double-clicking `.seal` files needs an installer (for example Inno Setup) that writes the registry keys. Until then, "Open with → Seal.exe" works.
 - **Signing:** unsigned apps may trigger SmartScreen warnings; signing needs a code-signing certificate.
@@ -115,6 +115,6 @@ It needs the `seal` command on `PATH` (from `pip install --user .`, or a symlink
 1. Run all checks (all must pass): `ruff check .`, `ruff format --check .`, `mypy`, `pytest`.
 2. Set the version in `src/seal/__init__.py` (the only place it lives). Files written by this version can't be opened by Seal 1.0, so the next release is 2.0.0.
 3. In `CHANGELOG.md`, rename **Unreleased** to the version and date, and start a new empty **Unreleased** section.
-4. Build on each OS. On each: open the app, encrypt and decrypt a file and a folder, double-click a `.seal` file (macOS), and check the version (Finder → **Get Info** on `Seal.app`).
+4. Build on each OS. On each: open the app, encrypt and decrypt a file and a folder, double-click a `.seal` file (macOS), run `info` and `verify` through the built program (`Seal.app/Contents/MacOS/Seal`, `seal-cli.exe`), and check the version (Finder → **Get Info** on `Seal.app`).
 5. Sign and notarize (macOS), zip or package each build.
 6. Commit, tag (for example `v2.0.0`) and publish the builds.

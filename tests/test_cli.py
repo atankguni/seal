@@ -425,3 +425,12 @@ def test_every_command_has_typed_args() -> None:
     for command in cli.COMMANDS:
         args = cli._typed_args(cli._build_parser().parse_args([command, "x.seal"]))
         assert args.path == Path("x.seal")
+
+
+def test_macos_process_serial_number_is_ignored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sealed = tmp_path / "not-sealed.txt"
+    sealed.write_text("plain")
+    assert cli.main(["-psn_0_12345", "info", str(sealed)]) == cli.EXIT_ERROR
+    assert "not a Seal file" in capsys.readouterr().err

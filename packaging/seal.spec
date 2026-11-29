@@ -4,7 +4,8 @@
 #
 #     pyinstaller --noconfirm packaging/seal.spec
 #
-# Output: dist/Seal.app (macOS), dist/Seal/Seal.exe (Windows), dist/Seal/Seal (Linux).
+# Output: dist/Seal.app (macOS), dist/Seal/Seal.exe + seal-cli.exe (Windows), dist/Seal/Seal (Linux).
+# Every one also runs the command-line commands: `Seal encrypt FILE`, `Seal info FILE`, ...
 # Build on each OS you want to ship to; PyInstaller does not cross-compile.
 # tkinterdnd2 ships its own PyInstaller hook, which bundles the tkdnd library.
 
@@ -41,7 +42,23 @@ exe = EXE(  # noqa: F821
     console=False,
     icon=str(ROOT / "src" / "seal" / "assets" / "icon.ico"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="Seal")  # noqa: F821
+executables = [exe]
+if sys.platform == "win32":
+    # A windowed .exe has no console, so commands run from a terminal
+    # (`Seal encrypt …`) could print nothing and read no password. Ship a
+    # console twin for the command line; it shares all the bundled files.
+    executables.append(
+        EXE(  # noqa: F821
+            pyz,
+            a.scripts,
+            [],
+            exclude_binaries=True,
+            name="seal-cli",
+            console=True,
+            icon=str(ROOT / "src" / "seal" / "assets" / "icon.ico"),
+        )
+    )
+coll = COLLECT(*executables, a.binaries, a.datas, name="Seal")  # noqa: F821
 
 if sys.platform == "darwin":
     app = BUNDLE(  # noqa: F821
